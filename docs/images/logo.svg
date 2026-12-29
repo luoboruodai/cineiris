@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">CineIris — Optical Lens DoF for After Effects</title>
+  <desc id="desc">Six-blade cinema aperture iris with a glowing tungsten bokeh pupil and a cyan/magenta chromatic-aberration coating rim.</desc>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1d2531"/>
+      <stop offset="55%" stop-color="#10151c"/>
+      <stop offset="100%" stop-color="#080b0f"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#f8c37c" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#e09a4a" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#e09a4a" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="pupil" cx="43%" cy="35%" r="72%">
+      <stop offset="0%" stop-color="#fff8e8"/>
+      <stop offset="40%" stop-color="#f9cb8b"/>
+      <stop offset="78%" stop-color="#e69e4c"/>
+      <stop offset="100%" stop-color="#c4762b"/>
+    </radialGradient>
+    <clipPath id="housingClip"><circle cx="256" cy="256" r="166"/></clipPath>
+    <clipPath id="pupilClip"><polygon points="256.00,168.00 179.79,212.00 179.79,300.00 256.00,344.00 332.21,300.00 332.21,212.00"/></clipPath>
+    <linearGradient id="blade0" gradientUnits="userSpaceOnUse" x1="217.9" y1="190.0" x2="173.0" y2="112.2"><stop offset="0%" stop-color="#4d5b6d"/><stop offset="100%" stop-color="#27313e"/></linearGradient>
+    <linearGradient id="blade1" gradientUnits="userSpaceOnUse" x1="179.8" y1="256.0" x2="90.0" y2="256.0"><stop offset="0%" stop-color="#475566"/><stop offset="100%" stop-color="#242d39"/></linearGradient>
+    <linearGradient id="blade2" gradientUnits="userSpaceOnUse" x1="217.9" y1="322.0" x2="173.0" y2="399.8"><stop offset="0%" stop-color="#333e4c"/><stop offset="100%" stop-color="#181f28"/></linearGradient>
+    <linearGradient id="blade3" gradientUnits="userSpaceOnUse" x1="294.1" y1="322.0" x2="339.0" y2="399.8"><stop offset="0%" stop-color="#242d39"/><stop offset="100%" stop-color="#0f141b"/></linearGradient>
+    <linearGradient id="blade4" gradientUnits="userSpaceOnUse" x1="332.2" y1="256.0" x2="422.0" y2="256.0"><stop offset="0%" stop-color="#2a3340"/><stop offset="100%" stop-color="#121820"/></linearGradient>
+    <linearGradient id="blade5" gradientUnits="userSpaceOnUse" x1="294.1" y1="190.0" x2="339.0" y2="112.2"><stop offset="0%" stop-color="#3e4a5a"/><stop offset="100%" stop-color="#1e2631"/></linearGradient>
+  </defs>
+
+  <!-- Anodized lens-barrel tile (reads on light and dark backgrounds) -->
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#tile)"/>
+  <rect x="2" y="2" width="508" height="508" rx="110" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="4"/>
+
+  <!-- Multi-coated front rim with lateral chromatic aberration -->
+  <circle cx="256" cy="256" r="196" fill="none" stroke="#27313e" stroke-width="11"/>
+  <path d="M 152.14 89.78 A 196.00 196.00 0 0 0 79.84 341.92" fill="none" stroke="#63d2e6" stroke-opacity="0.92" stroke-width="10" stroke-linecap="round"/>
+  <path d="M 359.86 422.22 A 196.00 196.00 0 0 0 432.16 170.08" fill="none" stroke="#de6c9e" stroke-opacity="0.86" stroke-width="10" stroke-linecap="round"/>
+
+  <!-- Iris cavity and six overlapping blades -->
+  <circle cx="256" cy="256" r="166" fill="#06090d" stroke="#1e2732" stroke-width="3"/>
+  <g clip-path="url(#housingClip)">
+      <path d="M 345.61 116.26 A 166.00 166.00 0 0 0 90.18 263.74 Z" fill="url(#blade0)" stroke="#0b1016" stroke-width="3" stroke-linejoin="round"/>
+      <path d="M 179.79 108.53 A 166.00 166.00 0 0 0 179.79 403.47 Z" fill="url(#blade1)" stroke="#0b1016" stroke-width="3" stroke-linejoin="round"/>
+      <path d="M 90.18 248.26 A 166.00 166.00 0 0 0 345.61 395.74 Z" fill="url(#blade2)" stroke="#0b1016" stroke-width="3" stroke-linejoin="round"/>
+      <path d="M 166.39 395.74 A 166.00 166.00 0 0 0 421.82 248.26 Z" fill="url(#blade3)" stroke="#0b1016" stroke-width="3" stroke-linejoin="round"/>
+      <path d="M 332.21 403.47 A 166.00 166.00 0 0 0 332.21 108.53 Z" fill="url(#blade4)" stroke="#0b1016" stroke-width="3" stroke-linejoin="round"/>
+      <path d="M 421.82 263.74 A 166.00 166.00 0 0 0 166.39 116.26 Z" fill="url(#blade5)" stroke="#0b1016" stroke-width="3" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Tungsten bokeh pupil -->
+  <circle cx="256" cy="256" r="162.8" fill="url(#glow)"/>
+  <polygon points="256.00,168.00 179.79,212.00 179.79,300.00 256.00,344.00 332.21,300.00 332.21,212.00" fill="url(#pupil)" stroke="#ffe4b3" stroke-width="5" stroke-linejoin="round"/>
+  <g clip-path="url(#pupilClip)">
+    <ellipse cx="222" cy="212" rx="54" ry="30" transform="rotate(-32 222 212)" fill="#ffffff" fill-opacity="0.20"/>
+  </g>
+</svg>

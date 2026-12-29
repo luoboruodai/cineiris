@@ -1,0 +1,57 @@
+# =============================================================================
+# Build artifacts / 构建产物
+# =============================================================================
+build/
+dist/
+*.o
+*.obj
+*.a
+*.lib
+*.dylib
+*.so
+*.rsrc
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+
+# =============================================================================
+# Private & local-only work files / 私有与本地工作文件（严禁提交）
+# =============================================================================
+work/
+*.ppm
+*.aep
+*.aep Logs/
+PROJECT.md
+.alma-snapshots/
+
+# Third-party reference bundles kept locally for ABI/param inspection only
+invalidParam/
+
+# =============================================================================
+# Python / 脚本缓存
+# =============================================================================
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# =============================================================================
+# OS & editor noise / 系统与编辑器杂项
+# =============================================================================
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/

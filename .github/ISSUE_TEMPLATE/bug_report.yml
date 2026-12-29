@@ -1,0 +1,92 @@
+name: "Bug Report / 问题反馈"
+description: "Report a rendering defect, crash, or install issue / 报告渲染异常、崩溃或安装问题"
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve **CineIris**!
+        Please fill in the fields below in English or 中文 — either is fine.
+
+        感谢反馈！中英文填写均可。请尽量附上可复现步骤与截图。
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: "What happened? / 发生了什么？"
+      description: "Describe the bug and what you expected instead. / 描述问题现象与你期望的正确结果。"
+      placeholder: "e.g. Enabling Petzval swirl > 1.0 on an adjustment layer shows blocky artifacts at the frame edges."
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: "Steps to reproduce / 复现步骤"
+      description: "Minimal steps or parameter values that trigger the issue. / 最小复现步骤与参数设置。"
+      placeholder: |
+        1. New 1920x1080 comp, 32-bpc
+        2. Add Adjustment Layer, apply CineIris
+        3. Set Aperture Shape = Polygon, Blade Count = 6, Swirl = 1.4
+        4. ...
+    validations:
+      required: true
+
+  - type: input
+    id: ae_version
+    attributes:
+      label: "After Effects and CineIris versions / AE 与插件版本"
+      placeholder: "AE 26.5.4, CineIris v1.0.0"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: "macOS & chip / macOS 与芯片"
+      placeholder: "e.g. macOS 15.3, Apple M3 Max (arm64)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: bit_depth
+    attributes:
+      label: "Project bit depth / 项目色深"
+      options:
+        - "32-bpc"
+        - "16-bpc"
+        - "8-bpc"
+        - "Installation issue / 安装问题"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: layer_mode
+    attributes:
+      label: "Applied on / 应用方式"
+      options:
+        - "Adjustment Layer / 调整图层"
+        - "Regular layer / 普通图层"
+        - "Pre-comp / 预合成"
+        - "Installation issue / 安装问题"
+    validations:
+      required: true
+
+  - type: textarea
+    id: media
+    attributes:
+      label: "Screenshots, recordings, or logs / 截图、录屏或日志"
+      description: "Drag & drop images here. Include CoC debug view if it is a bokeh/depth artifact. / 可直接拖拽图片；若属焦外或深度问题，建议附上 CoC 调试视图。"
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "Pre-flight checks / 提交前确认"
+      options:
+        - label: "I restarted After Effects after installing the plug-in. / 安装插件后已完全重启 After Effects。"
+          required: false
+        - label: "I searched existing issues for duplicates. / 已搜索现有 Issue 确认无重复。"
+          required: false

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleExecutable</key><string>CineIris</string>
+    <key>CFBundleIdentifier</key><string>com.luoboruodai.cineiris</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>CineIris</string>
+    <key>CFBundleDisplayName</key><string>CineIris 电影光学景深</string>
+    <key>CFBundlePackageType</key><string>eFKT</string>
+    <key>CFBundleSignature</key><string>FXTC</string>
+    <key>CFBundleShortVersionString</key><string>1.0.0</string>
+    <key>CFBundleVersion</key><string>1.0.0</string>
+    <key>LSMinimumSystemVersion</key><string>11.0</string>
+    <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
+    <key>NSHumanReadableCopyright</key><string>CineIris Optical Lens Depth of Field for After Effects.</string>
+</dict></plist>

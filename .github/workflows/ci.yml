@@ -1,0 +1,20 @@
+name: Core CI
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      # AUTO skips the plug-in without the Adobe SDK. Full .plugin builds run locally with the licensed SDK.
+      - name: Configure C++17 core and tests
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCINEIRIS_BUILD_AE_PLUGIN=AUTO
+      - name: Build core, tests and CLI
+        run: cmake --build build --parallel 3
+      - name: Run unit and stress tests
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+      - name: Render offline scenes
+        run: |
+          ./build/cineiris_cli_render --out-dir build/renders
+          python3 scripts/check_render_stats.py build/renders

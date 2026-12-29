@@ -1,0 +1,51 @@
+name: "Feature Request / 功能建议"
+description: "Suggest an optical model, parameter, or workflow improvement / 建议新的光学模型、参数或工作流改进"
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Suggest an idea for **CineIris** — optical models, lens presets, parameters, or workflow UX.
+        English or 中文 are both welcome.
+
+        欢迎提出光学模型、镜头预设、参数或交互体验方面的建议，中英文均可。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: "What problem does this solve? / 想解决什么问题？"
+      description: "Describe the shot, look, or workflow you cannot achieve today. / 描述目前无法实现的镜头效果或工作流痛点。"
+      placeholder: "e.g. Matching a vintage anamorphic lens requires independent horizontal/vertical field curvature."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "Proposed solution / 期望的方案"
+      description: "Parameters, UI behavior, or reference lenses you have in mind. / 期望新增的参数、交互方式或参考镜头型号。"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: "Area / 所属模块"
+      options:
+        - "Optical model (bokeh / swirl / coma / CA / breathing) / 光学模型"
+        - "Aperture & custom maps / 光圈与自定义贴图"
+        - "Depth input & CoC / 深度输入与弥散圆"
+        - "Performance (MFR / GPU / 32-bpc) / 性能"
+        - "UI, presets & localization / 界面、预设与多语言"
+        - "Build, packaging & docs / 构建、打包与文档"
+    validations:
+      required: true
+
+  - type: textarea
+    id: references
+    attributes:
+      label: "References / 参考资料"
+      description: "Links, real footage frames, lens diagrams, or papers (optional). / 参考链接、实拍截图、镜头结构图或论文（可选）。"
+    validations:
+      required: false
