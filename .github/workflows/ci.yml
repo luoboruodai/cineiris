@@ -10,7 +10,7 @@ jobs:
         os: [macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       # AUTO skips the plug-in without the Adobe SDK. Full .plugin builds run locally with the licensed SDK.
       - name: Configure C++17 core and tests
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCINEIRIS_BUILD_AE_PLUGIN=AUTO
