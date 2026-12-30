@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate every CineIris visual asset in docs/images/ from real plugin renders.
+"""Regenerate every KinoLens visual asset in docs/images/ from real plugin renders.
 
 Pipeline
 --------
@@ -16,7 +16,7 @@ Pipeline
 
 Usage
 -----
-    python3 scripts/make_visuals.py --name "CineIris" --zh-name "电影光学景深"
+    python3 scripts/make_visuals.py --name "KinoLens" --zh-name "电影光学镜头"
     python3 scripts/make_visuals.py --only hero,social   # fast partial rebuild
 """
 
@@ -1400,9 +1400,9 @@ def build_adjustment_svg(lib: RenderLibrary, plugin_name: str, zh_name: str) -> 
 # Main
 # ---------------------------------------------------------------------------
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Regenerate CineIris docs/images visual assets from real renders")
-    ap.add_argument("--name", default="CineIris", help="Plugin display name (default: CineIris)")
-    ap.add_argument("--zh-name", default="电影光学景深", help="Chinese plugin name (default: 电影光学景深)")
+    ap = argparse.ArgumentParser(description="Regenerate KinoLens docs/images visual assets from real renders")
+    ap.add_argument("--name", default="KinoLens", help="Plugin display name (default: KinoLens)")
+    ap.add_argument("--zh-name", default="电影光学镜头", help="Chinese plugin name (default: 电影光学镜头)")
     ap.add_argument("--out-dir", type=Path, default=REPO_ROOT / "docs" / "images")
     ap.add_argument("--renders-dir", type=Path, default=REPO_ROOT / "work" / "renders")
     ap.add_argument("--ae-dir", type=Path, default=REPO_ROOT / "work" / "ae_host")

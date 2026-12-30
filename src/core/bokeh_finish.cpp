@@ -88,7 +88,10 @@ void downsample2x(const std::vector<PixelF>& src, int sw, int sh,
 
 // Separable Gaussian blur with clamped borders on RGB float buffer.
 // Horizontal and vertical passes each write disjoint scanlines -> bit-exact for any thread count.
-void gaussianBlurSeparable(std::vector<PixelF>& buf, int w, int h, int radius, int numThreads) {
+// Tap accumulation runs outer-k / inner-x with identical per-pixel k order and tap weights,
+// avoiding per-tap clamp work while keeping every lane's floating-point sequence unchanged.
+void gaussianBlurSeparable(std::vector<PixelF>& buf, int w, int h, int radius, int numThreads,
+                          std::vector<PixelF>& tmp) {
     if (w <= 0 || h <= 0 || radius <= 0 || buf.empty()) {
         return;
     }
@@ -106,65 +109,63 @@ void gaussianBlurSeparable(std::vector<PixelF>& buf, int w, int h, int radius, i
         wt *= invSum;
     }
 
-    std::vector<PixelF> tmp(buf.size());
-    // Horizontal pass
-    detail::parallelForChunks(h, numThreads, [&](int y0, int y1) {
-        for (int y = y0; y < y1; ++y) {
-            const size_t row = static_cast<size_t>(y) * static_cast<size_t>(w);
-            for (int x = 0; x < w; ++x) {
-                float r = 0.0f, g = 0.0f, b = 0.0f;
-                for (int k = -radius; k <= radius; ++k) {
-                    const int sx = std::clamp(x + k, 0, w - 1);
-                    const PixelF& p = buf[row + static_cast<size_t>(sx)];
-                    const float wt = kernel[static_cast<size_t>(k + radius)];
-                    r += p.r * wt;
-                    g += p.g * wt;
-                    b += p.b * wt;
-                }
-                tmp[row + static_cast<size_t>(x)] = {r, g, b, 1.0f};
-            }
-        }
-    });
-    // Vertical pass
-    detail::parallelForChunks(h, numThreads, [&](int y0, int y1) {
-        for (int y = y0; y < y1; ++y) {
-            const size_t row = static_cast<size_t>(y) * static_cast<size_t>(w);
-            for (int x = 0; x < w; ++x) {
-                float r = 0.0f, g = 0.0f, b = 0.0f;
-                for (int k = -radius; k <= radius; ++k) {
-                    const int sy = std::clamp(y + k, 0, h - 1);
-                    const PixelF& p = tmp[static_cast<size_t>(sy) * static_cast<size_t>(w) + static_cast<size_t>(x)];
-                    const float wt = kernel[static_cast<size_t>(k + radius)];
-                    r += p.r * wt;
-                    g += p.g * wt;
-                    b += p.b * wt;
-                }
-                buf[row + static_cast<size_t>(x)] = {r, g, b, 1.0f};
-            }
-        }
-    });
-}
+    if (tmp.size() != buf.size()) tmp.resize(buf.size());
 
-inline PixelF sampleBufferBilinear(const std::vector<PixelF>& buf, int w, int h, float x, float y) {
-    if (w <= 0 || h <= 0 || buf.empty()) {
-        return {0.0f, 0.0f, 0.0f, 1.0f};
-    }
-    x = std::clamp(std::isfinite(x) ? x : 0.0f, 0.0f, static_cast<float>(w - 1));
-    y = std::clamp(std::isfinite(y) ? y : 0.0f, 0.0f, static_cast<float>(h - 1));
-    const int x0 = std::clamp(static_cast<int>(std::floor(x)), 0, w - 1);
-    const int y0 = std::clamp(static_cast<int>(std::floor(y)), 0, h - 1);
-    const int x1 = std::min(x0 + 1, w - 1);
-    const int y1 = std::min(y0 + 1, h - 1);
-    const float fx = x - static_cast<float>(x0);
-    const float fy = y - static_cast<float>(y0);
-    const PixelF& p00 = buf[static_cast<size_t>(y0) * w + x0];
-    const PixelF& p10 = buf[static_cast<size_t>(y0) * w + x1];
-    const PixelF& p01 = buf[static_cast<size_t>(y1) * w + x0];
-    const PixelF& p11 = buf[static_cast<size_t>(y1) * w + x1];
-    const float r = lerpF(lerpF(p00.r, p10.r, fx), lerpF(p01.r, p11.r, fx), fy);
-    const float g = lerpF(lerpF(p00.g, p10.g, fx), lerpF(p01.g, p11.g, fx), fy);
-    const float b = lerpF(lerpF(p00.b, p10.b, fx), lerpF(p01.b, p11.b, fx), fy);
-    return {r, g, b, 1.0f};
+    // Horizontal pass: zero destination rows, then accumulate tap planes left-to-right.
+    detail::parallelForChunks(h, numThreads, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const size_t row = static_cast<size_t>(y) * static_cast<size_t>(w);
+            PixelF* dst = tmp.data() + row;
+            for (int x = 0; x < w; ++x) dst[x] = {0.0f, 0.0f, 0.0f, 1.0f};
+            for (int k = -radius; k <= radius; ++k) {
+                const float wt = kernel[static_cast<size_t>(k + radius)];
+                const int i0 = std::clamp(-k, 0, w);
+                const int i1 = std::clamp(w - k, i0, w);
+                const PixelF* srcR = buf.data() + row + (i1 > i0 ? (i0 + k) : 0);
+                PixelF* dstR = dst + i0;
+                for (int x = i0; x < i1; ++x, ++dstR, ++srcR) {
+                    dstR[0].r += srcR[0].r * wt;
+                    dstR[0].g += srcR[0].g * wt;
+                    dstR[0].b += srcR[0].b * wt;
+                }
+                for (int x = 0; x < i0; ++x) {
+                    const PixelF& p = buf[row + 0];
+                    dst[x].r += p.r * wt;
+                    dst[x].g += p.g * wt;
+                    dst[x].b += p.b * wt;
+                }
+                for (int x = i1; x < w; ++x) {
+                    const PixelF& p = buf[row + static_cast<size_t>(w - 1)];
+                    dst[x].r += p.r * wt;
+                    dst[x].g += p.g * wt;
+                    dst[x].b += p.b * wt;
+                }
+            }
+        }
+    });
+    // Vertical pass: precompute clamped source row pointers once per destination row.
+    detail::parallelForChunks(h, numThreads, [&](int y0, int y1) {
+        std::vector<const PixelF*> rowPtrs(static_cast<size_t>(2 * radius + 1));
+        for (int y = y0; y < y1; ++y) {
+            for (int k = -radius; k <= radius; ++k) {
+                const int sy = std::clamp(y + k, 0, h - 1);
+                rowPtrs[static_cast<size_t>(k + radius)] =
+                    tmp.data() + static_cast<size_t>(sy) * static_cast<size_t>(w);
+            }
+            const size_t row = static_cast<size_t>(y) * static_cast<size_t>(w);
+            PixelF* dst = buf.data() + row;
+            for (int x = 0; x < w; ++x) dst[x] = {0.0f, 0.0f, 0.0f, 1.0f};
+            for (int k = -radius; k <= radius; ++k) {
+                const float wt = kernel[static_cast<size_t>(k + radius)];
+                const PixelF* srcRow = rowPtrs[static_cast<size_t>(k + radius)];
+                for (int x = 0; x < w; ++x) {
+                    dst[x].r += srcRow[x].r * wt;
+                    dst[x].g += srcRow[x].g * wt;
+                    dst[x].b += srcRow[x].b * wt;
+                }
+            }
+        }
+    });
 }
 
 inline float sampleScalarBufferBilinear(const std::vector<float>& buf, int w, int h, float x, float y) {
@@ -253,7 +254,23 @@ float evaluatePupilEnergy(float r, float theta,
         onionFactor = 1.0f + onion * 0.45f * envelope * std::cos(phase);
     }
 
-    const float energy = (1.0f + rimBoost) * impressionFactor * onionFactor;
+    float energy = (1.0f + rimBoost) * impressionFactor * onionFactor;
+
+    // Pupil distribution profile (PUPIL_PROFILE): pr is the clamped normalized
+    // pupil radius rn (already hypot(uv) after anamorphic squeeze).
+    // Multiplier is applied before normalization by A, for both FG and BG signs.
+    const PupilProfile profile = params.pupilProfile;
+    if (profile == PupilProfile::Soft || profile == PupilProfile::Ring) {
+        const float pr = rn;
+        float profileFactor = 1.0f;
+        if (profile == PupilProfile::Soft) {
+            profileFactor = 1.0f - 0.85f * pr * pr;
+        } else {
+            const float r2 = pr * pr;
+            profileFactor = 0.15f + 1.85f * r2 * r2;
+        }
+        energy *= profileFactor;
+    }
     return std::isfinite(energy) ? std::max(energy, 1e-4f) : 1.0f;
 }
 
@@ -506,7 +523,8 @@ FloatImage applyBokehFinish(const FloatImage& dofImage,
             }
         });
         const int hiBlurRadius = std::clamp(std::min(hw, hh) / 28, 1, 6);
-        gaussianBlurSeparable(hiRGB, hw, hh, hiBlurRadius, numThreads);
+        std::vector<PixelF> hiTmp;
+        gaussianBlurSeparable(hiRGB, hw, hh, hiBlurRadius, numThreads, hiTmp);
         std::vector<float> hiLum(hiRGB.size(), 0.0f);
         for (size_t i = 0; i < hiRGB.size(); ++i) {
             hiLum[i] = hiRGB[i].r;
@@ -605,17 +623,20 @@ FloatImage applyBokehFinish(const FloatImage& dofImage,
         });
 
         const int minDim = std::min(w, h);
-        std::vector<PixelF> lvl0, lvl1, lvl2;
+        std::vector<PixelF> lvl0, lvl1, lvl2, blurTmp;
         int w0 = 0, h0 = 0, w1 = 0, h1 = 0, w2 = 0, h2 = 0;
 
-        downsample2x(bright, w, h, lvl0, w0, h0, numThreads);
-        gaussianBlurSeparable(lvl0, w0, h0, std::clamp(minDim / 48, 2, 12), numThreads);
+        // Small pyramid levels run inline (or with a small worker budget) to avoid
+        // leasing the full thread pool for tiny row counts on every bloom call.
+        const int lvl0Threads = std::max(1, std::min(numThreads, 4));
+        downsample2x(bright, w, h, lvl0, w0, h0, 1);
+        gaussianBlurSeparable(lvl0, w0, h0, std::clamp(minDim / 48, 2, 12), lvl0Threads, blurTmp);
 
-        downsample2x(lvl0, w0, h0, lvl1, w1, h1, numThreads);
-        gaussianBlurSeparable(lvl1, w1, h1, std::clamp(minDim / 32, 2, 14), numThreads);
+        downsample2x(lvl0, w0, h0, lvl1, w1, h1, 1);
+        gaussianBlurSeparable(lvl1, w1, h1, std::clamp(minDim / 32, 2, 14), 1, blurTmp);
 
-        downsample2x(lvl1, w1, h1, lvl2, w2, h2, numThreads);
-        gaussianBlurSeparable(lvl2, w2, h2, std::clamp(minDim / 24, 3, 18), numThreads);
+        downsample2x(lvl1, w1, h1, lvl2, w2, h2, 1);
+        gaussianBlurSeparable(lvl2, w2, h2, std::clamp(minDim / 24, 3, 18), 1, blurTmp);
 
         // Cool (-1) .. neutral (0) .. warm amber (+1) tint, all multipliers > 0.
         const float warmth = clampRange(params.bloomWarmth, -1.0f, 1.0f, 0.0f);
@@ -631,21 +652,82 @@ FloatImage applyBokehFinish(const FloatImage& dofImage,
             tintB = 1.0f + 0.38f * cool;
         }
 
+        // Precompute per-axis bilinear indices/fractions once per level (same arithmetic
+        // as nx*w-0.5 / ny*h-0.5 and clamp) so the per-pixel loop has no floor/clamp/div.
+        struct LevelAxis {
+            std::vector<int> x0, x1, y0, y1;
+            std::vector<float> fx, fy;
+        };
+        auto buildLevelAxis = [](int outW, int outH, int srcW, int srcH, LevelAxis& ax) {
+            ax.x0.resize(static_cast<size_t>(outW));
+            ax.x1.resize(static_cast<size_t>(outW));
+            ax.fx.resize(static_cast<size_t>(outW));
+            for (int x = 0; x < outW; ++x) {
+                const float nx = (static_cast<float>(x) + 0.5f) / static_cast<float>(outW);
+                const float xp = nx * static_cast<float>(srcW) - 0.5f;
+                const float xc = std::clamp(xp, 0.0f, static_cast<float>(srcW - 1));
+                const int x0 = std::clamp(static_cast<int>(std::floor(xc)), 0, srcW - 1);
+                ax.x0[static_cast<size_t>(x)] = x0;
+                ax.x1[static_cast<size_t>(x)] = std::min(x0 + 1, srcW - 1);
+                ax.fx[static_cast<size_t>(x)] = xc - static_cast<float>(x0);
+            }
+            ax.y0.resize(static_cast<size_t>(outH));
+            ax.y1.resize(static_cast<size_t>(outH));
+            ax.fy.resize(static_cast<size_t>(outH));
+            for (int y = 0; y < outH; ++y) {
+                const float ny = (static_cast<float>(y) + 0.5f) / static_cast<float>(outH);
+                const float yp = ny * static_cast<float>(srcH) - 0.5f;
+                const float yc = std::clamp(yp, 0.0f, static_cast<float>(srcH - 1));
+                const int y0 = std::clamp(static_cast<int>(std::floor(yc)), 0, srcH - 1);
+                ax.y0[static_cast<size_t>(y)] = y0;
+                ax.y1[static_cast<size_t>(y)] = std::min(y0 + 1, srcH - 1);
+                ax.fy[static_cast<size_t>(y)] = yc - static_cast<float>(y0);
+            }
+        };
+        LevelAxis ax0, ax1, ax2;
+        buildLevelAxis(w, h, w0, h0, ax0);
+        buildLevelAxis(w, h, w1, h1, ax1);
+        buildLevelAxis(w, h, w2, h2, ax2);
+
+        auto sampleBilinearFast = [](const std::vector<PixelF>& buf, int width,
+                                     int x0, int x1, float fx, int y0, int y1, float fy) -> PixelF {
+            const size_t row0 = static_cast<size_t>(y0) * static_cast<size_t>(width);
+            const size_t row1 = static_cast<size_t>(y1) * static_cast<size_t>(width);
+            const PixelF& p00 = buf[row0 + static_cast<size_t>(x0)];
+            const PixelF& p10 = buf[row0 + static_cast<size_t>(x1)];
+            const PixelF& p01 = buf[row1 + static_cast<size_t>(x0)];
+            const PixelF& p11 = buf[row1 + static_cast<size_t>(x1)];
+            return {
+                lerpF(lerpF(p00.r, p10.r, fx), lerpF(p01.r, p11.r, fx), fy),
+                lerpF(lerpF(p00.g, p10.g, fx), lerpF(p01.g, p11.g, fx), fy),
+                lerpF(lerpF(p00.b, p10.b, fx), lerpF(p01.b, p11.b, fx), fy),
+                1.0f
+            };
+        };
+
         const float strength = bloom * 1.35f;
         detail::parallelForChunks(h, numThreads, [&](int y0, int y1) {
             for (int y = y0; y < y1; ++y) {
-                const float ny = (static_cast<float>(y) + 0.5f) / static_cast<float>(h);
+                const size_t rowIdx = static_cast<size_t>(y);
+                PixelF* dstRow = work.pixels.data() + rowIdx * static_cast<size_t>(w);
+                const int ly00 = ax0.y0[rowIdx], ly01 = ax0.y1[rowIdx];
+                const int ly10 = ax1.y0[rowIdx], ly11 = ax1.y1[rowIdx];
+                const int ly20 = ax2.y0[rowIdx], ly21 = ax2.y1[rowIdx];
+                const float lfy0 = ax0.fy[rowIdx], lfy1 = ax1.fy[rowIdx], lfy2 = ax2.fy[rowIdx];
                 for (int x = 0; x < w; ++x) {
-                    const float nx = (static_cast<float>(x) + 0.5f) / static_cast<float>(w);
-                    const PixelF b0 = sampleBufferBilinear(lvl0, w0, h0, nx * w0 - 0.5f, ny * h0 - 0.5f);
-                    const PixelF b1 = sampleBufferBilinear(lvl1, w1, h1, nx * w1 - 0.5f, ny * h1 - 0.5f);
-                    const PixelF b2 = sampleBufferBilinear(lvl2, w2, h2, nx * w2 - 0.5f, ny * h2 - 0.5f);
+                    const size_t cx = static_cast<size_t>(x);
+                    const PixelF b0 = sampleBilinearFast(lvl0, w0, ax0.x0[cx], ax0.x1[cx], ax0.fx[cx],
+                                                         ly00, ly01, lfy0);
+                    const PixelF b1 = sampleBilinearFast(lvl1, w1, ax1.x0[cx], ax1.x1[cx], ax1.fx[cx],
+                                                         ly10, ly11, lfy1);
+                    const PixelF b2 = sampleBilinearFast(lvl2, w2, ax2.x0[cx], ax2.x1[cx], ax2.fx[cx],
+                                                         ly20, ly21, lfy2);
 
                     const float gr = (0.50f * b0.r + 0.32f * b1.r + 0.18f * b2.r) * strength * tintR;
                     const float gg = (0.50f * b0.g + 0.32f * b1.g + 0.18f * b2.g) * strength * tintG;
                     const float gb = (0.50f * b0.b + 0.32f * b1.b + 0.18f * b2.b) * strength * tintB;
 
-                    PixelF& dst = work.at(x, y);
+                    PixelF& dst = dstRow[x];
                     dst.r = hdrScreen(dst.r, gr);
                     dst.g = hdrScreen(dst.g, gg);
                     dst.b = hdrScreen(dst.b, gb);

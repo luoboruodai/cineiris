@@ -915,7 +915,50 @@ void testMalformedBufferAndCollapsedRangeNoFlip() {
 
 }  // namespace
 
+void testBreathingExecutorFallbackAndTailIdentity() {
+    aliris::detail::setExecutorTestMaxHelpers(-1);
+    const int dims[][2] = {{1, 1}, {1, 31}, {19, 1}, {7, 5}, {641, 359}};
+    for (const auto& d : dims) {
+        FloatImage src(d[0], d[1]);
+        for (int y = 0; y < d[1]; ++y) {
+            for (int x = 0; x < d[0]; ++x) {
+                src.at(x, y) = {0.2f + 0.01f * x, 0.3f + 0.01f * y, 0.5f, 0.9f};
+            }
+        }
+        IrisParams p;
+        p.breathingEnabled = true;
+        p.breathingAmount = 0.45f;
+        p.breathingX = 0.8f;
+        p.breathingY = -0.4f;
+        p.focusNearM = 0.85f;
+        p.focusFarM = 8.0f;
+        p.focusDistanceM = 0.9f;
+        p.opticCenterX = 0.44f;
+        p.opticCenterY = 0.53f;
+        RenderContext ctx;
+        ctx.width = d[0];
+        ctx.height = d[1];
+
+        aliris::detail::setThreadCountOverride(1);
+        const FloatImage ref = applyFocusBreathing(src, p, ctx);
+        for (int th : {4, 8, 0}) {
+            aliris::detail::setThreadCountOverride(th);
+            const FloatImage out = applyFocusBreathing(src, p, ctx);
+            CHECK(out.pixels.size() == ref.pixels.size() &&
+                  std::memcmp(out.pixels.data(), ref.pixels.data(),
+                              ref.pixels.size() * sizeof(PixelF)) == 0);
+        }
+        aliris::detail::setThreadCountOverride(0);
+        aliris::detail::setExecutorTestMaxHelpers(0);
+        const FloatImage inl = applyFocusBreathing(src, p, ctx);
+        CHECK(std::memcmp(inl.pixels.data(), ref.pixels.data(),
+                          ref.pixels.size() * sizeof(PixelF)) == 0);
+        aliris::detail::setExecutorTestMaxHelpers(-1);
+    }
+}
+
 int main() {
+    testBreathingExecutorFallbackAndTailIdentity();
     IrisParams p;
     p.breathingEnabled = true;
     p.breathingAmount = 1.0f;

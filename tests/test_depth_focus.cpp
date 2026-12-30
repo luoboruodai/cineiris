@@ -1,6 +1,7 @@
 // CineIris — Seat 1 unit tests: depth extraction, CoC, field curvature, spread & edge protection.
 
 #include "core/depth_focus.h"
+#include "core/render_pipeline.h"
 #include "tests/test_helpers.h"
 
 #include <cmath>
@@ -1056,7 +1057,65 @@ void testOpticalCenterSymmetryAndAlignment() {
 
 }  // namespace
 
+void testSpreadGuardExactnessAndPoolThreadBitIdentity() {
+    struct Dim { int w, h; };
+    const Dim dims[] = {{67, 41}, {1, 23}, {17, 1}, {7, 5}, {641, 359}};
+    detail::setExecutorTestMaxHelpers(-1);
+    for (const Dim d : dims) {
+        FloatImage img(d.w, d.h, {0.3f, 0.4f, 0.5f, 1.0f});
+        FloatImage depth(d.w, d.h, {0.9f, 0.9f, 0.9f, 1.0f});
+        // Small near blob well separated from most of the distant background.
+        for (int y = d.h / 4; y < d.h / 4 + std::max(1, d.h / 16); ++y) {
+            for (int x = d.w / 4; x < d.w / 4 + std::max(1, d.w / 16); ++x) {
+                depth.at(x, y) = {0.05f, 0.05f, 0.05f, 1.0f};
+            }
+        }
+        IrisParams p;
+        p.depthSource = DepthSource::ExternalLayer;
+        p.depthMode = DepthMode::Normalized;
+        p.rackFocus = 0.5f;
+        p.focusBand = 0.03f;
+        p.blurRadiusPx = 36.0f;
+        p.spreadForeground = true;
+        p.protectEdges = true;
+        p.fieldCurvature = 0.15f;
+        RenderContext ctx;
+        ctx.width = d.w; ctx.height = d.h;
+
+        detail::setThreadCountOverride(1);
+        detail::setExecutorTestMaxHelpers(-1);
+        const DepthFocusOutput ref = computeDepthAndCoC(img, &depth, p, ctx);
+
+        // Positive spread guard: distant corner background keeps positive CoC (never wiped to 0).
+        if (d.w >= 7 && d.h >= 7) {
+            const float cornerCoc = ref.cocSigned.at(d.w - 1, d.h - 1);
+            CHECK(cornerCoc > 0.5f);
+            CHECK(cornerCoc == ref.cocAbs.at(d.w - 1, d.h - 1));
+        }
+
+        for (int th : {4, 8, 0}) {
+            detail::setThreadCountOverride(th);
+            detail::setExecutorTestMaxHelpers(-1);
+            const DepthFocusOutput out = computeDepthAndCoC(img, &depth, p, ctx);
+            CHECK(out.cocSigned.data == ref.cocSigned.data);
+            CHECK(out.cocAbs.data == ref.cocAbs.data);
+            CHECK(out.normalizedDepth.data == ref.normalizedDepth.data);
+            CHECK(out.fgSpreadWeight.data == ref.fgSpreadWeight.data);
+        }
+
+        // Zero-worker inline fallback: identical parabolic & max dilation results.
+        detail::setThreadCountOverride(0);
+        detail::setExecutorTestMaxHelpers(0);
+        const DepthFocusOutput inl = computeDepthAndCoC(img, &depth, p, ctx);
+        CHECK(inl.cocSigned.data == ref.cocSigned.data);
+        CHECK(inl.fgSpreadWeight.data == ref.fgSpreadWeight.data);
+        detail::setExecutorTestMaxHelpers(-1);
+    }
+    detail::setThreadCountOverride(0);
+}
+
 int main() {
+    testSpreadGuardExactnessAndPoolThreadBitIdentity();
     testPositiveVsNegativeZ();
     testFocusBandAndForegroundBackgroundSign();
     testZeroBlurRadius();

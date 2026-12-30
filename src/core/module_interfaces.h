@@ -1,7 +1,6 @@
 #pragma once
-// CineIris for After Effects — Frozen Module Interfaces (Master-owned contract)
-// Every swarm seat MUST implement these exact signatures in its own .h/.cpp files.
-// Do NOT modify this file from a sub-seat; report any contract issue back to master.
+// KinoLens for After Effects — Frozen Module Interfaces (Master-owned contract)
+// Legacy seat numbers identify v1 modules. See work/v2_architecture.md for v2 ownership.
 
 #include "core/iris_types.h"
 #include "core/iris_param_spec.h"
@@ -125,12 +124,32 @@ FloatImage applyBokehFinish(const FloatImage& dofImage,
                             const IrisParams& params,
                             const RenderContext& ctx);
 
+// Uniform positive depth and CoC, opaque finite nonnegative input, neutral field warp
+// and zero bokeh CA. Caller supplies normalized taps including the chief ray and a
+// distinct, pre-sized output. This stage includes highlight gain, before any finish.
+void gatherUniformOpaque(const FloatImage& input,
+                         FloatImage& output,
+                         const std::vector<PupilTap>& taps,
+                         float radiusPx,
+                         const IrisParams& params,
+                         int numThreads);
+
+// Beauty only, after applyBokehFinish and before Mix. Each stage preserves alpha,
+// reads neighborhoods from immutable data, and leaves the image untouched when off.
+void applyLensOptics(FloatImage& image, const IrisParams& params, const RenderContext& ctx);
+void applyFilmFinish(FloatImage& image, const IrisParams& params, const RenderContext& ctx);
+
 // ============================================================================
 // SEAT 6: render-pipeline  ->  src/core/render_pipeline.h / src/core/render_pipeline.cpp
 // ============================================================================
 struct RenderStats {
-    int samplesUsed = 0;
+    int samplesUsed = 0;  // Aperture samples, excluding the chief ray
     double elapsedMs = 0.0;
+    double depthMs = 0.0;    // Depth, CoC, classification and foreground dilation
+    double pupilMs = 0.0;    // Sample generation and energy normalization
+    double gatherMs = 0.0;
+    double finishMs = 0.0;   // Warp, breathing, bokeh finish, optics and film
+    bool usedUniformGather = false;
 };
 
 // Full optical lens DoF render pipeline:
@@ -139,7 +158,7 @@ struct RenderStats {
 // 3. Depth-aware layered gather/scatter DoF with aberration warps (seat 3) & pupil energy (seat 5)
 // 4. Apply lens warp / lateral CA (seat 3) & focus breathing (seat 4)
 // 5. Apply bokeh finish / bloom / arcs / ring glow (seat 5)
-// 6. Handle DisplayMode (Beauty / Depth / CoC / Aperture) and Mix %
+// 6. Apply lens optics, then film finish, then Mix % (diagnostic views bypass Beauty)
 FloatImage renderIrisFrame(const FloatImage& input,
                            const ExternalInputs& external,
                            const IrisParams& params,

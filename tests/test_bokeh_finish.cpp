@@ -526,6 +526,205 @@ void testFinishExtremeBlurRadiusKeepsEffectsAlive() {
     CHECK(aliris_test::averageLuminance(arcsHuge) > aliris_test::averageLuminance(img) + 1e-5f);
 }
 
+void testPupilProfilesBothSigns() {
+    using namespace aliris;
+    IrisParams base = makeNeutralFinishParams();
+    base.rimIntensity = 0.85f;
+    base.rimWidth = 0.12f;
+    base.impression = 0.55f;
+    base.onionRings = 0.35f;
+    base.ringCount = 13;
+
+    IrisParams pNative = base, pSoft = base, pRing = base, pBad = base;
+    pNative.pupilProfile = PupilProfile::Native;
+    pSoft.pupilProfile = PupilProfile::Soft;
+    pRing.pupilProfile = PupilProfile::Ring;
+    pBad.pupilProfile = static_cast<PupilProfile>(99);
+
+    const float radii[] = {0.0f, 0.13f, 0.37f, 0.62f, 0.88f, 1.0f, 1.4f};
+    const float angles[] = {0.0f, 0.7f, -1.2f, 2.4f};
+    for (bool fg : {false, true}) {
+        for (float r : radii) {
+            for (float theta : angles) {
+                const float u = r * std::cos(theta), v = r * std::sin(theta);
+                const float pr = std::min(1.0f, std::hypot(u, v));
+                const float nat = evaluatePupilEnergy(r, theta, fg, pNative);
+                const float soft = evaluatePupilEnergy(r, theta, fg, pSoft);
+                const float ring = evaluatePupilEnergy(r, theta, fg, pRing);
+                const float expectedSoft = nat * (1.0f - 0.85f * pr * pr);
+                const float expectedRing = nat * (0.15f + 1.85f * pr * pr * pr * pr);
+                CHECK_NEAR(soft, expectedSoft, 1e-5f * std::max(1.0f, nat));
+                CHECK_NEAR(ring, expectedRing, 1e-5f * std::max(1.0f, nat));
+                CHECK(soft > 0.0f && ring > 0.0f);
+                CHECK_NEAR(evaluatePupilEnergy(r, theta, fg, pBad), nat, 0.0f);
+            }
+        }
+    }
+
+    // Squeeze geometry: after squeeze uv = (0.4*sx, sy), r passed by A is hypot(u, v),
+    // so profile must NOT use unsqueezed local radius.
+    const float sx = 1.0f, sy = 0.2f;
+    const float u = 0.4f * sx, v = sy;
+    const float squeezedR = std::sqrt(u * u + v * v);
+    const float thetaSq = std::atan2(v, u);
+    const float softSq = evaluatePupilEnergy(squeezedR, thetaSq, false, pSoft);
+    const float natSq = evaluatePupilEnergy(squeezedR, thetaSq, false, pNative);
+    const float unsqueezedR = std::hypot(sx, sy);  // ~1.02, saturates to 1.0 -> factor .15
+    CHECK(unsqueezedR > squeezedR + 0.5f);
+    CHECK_NEAR(softSq / natSq, 1.0f - 0.85f * squeezedR * squeezedR, 1e-4f);
+    CHECK(std::fabs(softSq / natSq - 0.15f) > 0.2f);
+
+    // Non-finite inputs remain finite and positive.
+    const float nanR = evaluatePupilEnergy(std::numeric_limits<float>::quiet_NaN(), 0.0f, false, pSoft);
+    CHECK(std::isfinite(nanR) && nanR > 0.0f);
+}
+
+// Original unoptimized 3-octave bloom math as parity reference for Stage D optimization.
+aliris::PixelF refBilinear(const std::vector<aliris::PixelF>& buf, int w, int h, float x, float y) {
+    x = std::clamp(x, 0.0f, static_cast<float>(w - 1));
+    y = std::clamp(y, 0.0f, static_cast<float>(h - 1));
+    const int x0 = std::clamp(static_cast<int>(std::floor(x)), 0, w - 1);
+    const int y0 = std::clamp(static_cast<int>(std::floor(y)), 0, h - 1);
+    const int x1 = std::min(x0 + 1, w - 1);
+    const int y1 = std::min(y0 + 1, h - 1);
+    const float fx = x - static_cast<float>(x0), fy = y - static_cast<float>(y0);
+    const auto& p00 = buf[y0 * w + x0]; const auto& p10 = buf[y0 * w + x1];
+    const auto& p01 = buf[y1 * w + x0]; const auto& p11 = buf[y1 * w + x1];
+    auto l = [](float a, float b, float t) { return a + (b - a) * t; };
+    return {l(l(p00.r, p10.r, fx), l(p01.r, p11.r, fx), fy),
+            l(l(p00.g, p10.g, fx), l(p01.g, p11.g, fx), fy),
+            l(l(p00.b, p10.b, fx), l(p01.b, p11.b, fx), fy), 1.0f};
+}
+
+std::vector<aliris::PixelF> refBlur(std::vector<aliris::PixelF> buf, int w, int h, int radius) {
+    const float sigma = std::max(0.5f, static_cast<float>(radius) * 0.5f);
+    std::vector<float> kernel(2 * radius + 1);
+    float sum = 0.0f;
+    for (int i = -radius; i <= radius; ++i) {
+        kernel[i + radius] = std::exp(-static_cast<float>(i * i) / (2.0f * sigma * sigma));
+        sum += kernel[i + radius];
+    }
+    for (float& k : kernel) k /= sum;
+    std::vector<aliris::PixelF> tmp(buf.size());
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            float r = 0, g = 0, b = 0;
+            for (int k = -radius; k <= radius; ++k) {
+                const auto& p = buf[y * w + std::clamp(x + k, 0, w - 1)];
+                const float wt = kernel[k + radius];
+                r += p.r * wt; g += p.g * wt; b += p.b * wt;
+            }
+            tmp[y * w + x] = {r, g, b, 1.0f};
+        }
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            float r = 0, g = 0, b = 0;
+            for (int k = -radius; k <= radius; ++k) {
+                const auto& p = tmp[std::clamp(y + k, 0, h - 1) * w + x];
+                const float wt = kernel[k + radius];
+                r += p.r * wt; g += p.g * wt; b += p.b * wt;
+            }
+            buf[y * w + x] = {r, g, b, 1.0f};
+        }
+    return buf;
+}
+
+void testBloomParityWithReferencePyramid() {
+    using namespace aliris;
+    for (auto wh : {std::pair<int, int>{64, 64}, {73, 41}, {7, 5}}) {
+        const int w = wh.first, h = wh.second;
+        FloatImage img(w, h, {0.05f, 0.08f, 0.1f, 1.0f});
+        for (int i = 0; i < w * h; ++i) {
+            img.pixels[i].r += 0.2f * std::fabs(std::sin(i * 0.37f));
+            img.pixels[i].g += 0.2f * std::fabs(std::cos(i * 0.21f));
+            img.pixels[i].a = (i % 13 == 0) ? 0.4f : 1.0f;
+        }
+        img.at(w / 2, h / 2) = {12.0f, 9.0f, 14.0f, 0.8f};
+        img.at(1, h - 2) = {4.0f, 6.0f, 2.0f, 1.0f};
+
+        IrisParams p = makeNeutralFinishParams();
+        p.bloomAmount = 0.6f;
+        p.bloomThreshold = 0.7f;
+        p.bloomWarmth = 0.5f;
+        RenderContext ctx;
+        ctx.width = w; ctx.height = h;
+        const FloatImage out = applyBokehFinish(img, ScalarField(w, h, 8.0f), p, ctx);
+
+        // Reference pyramid from sanitized work (alpha > 0 -> original RGB here).
+        std::vector<PixelF> bright(static_cast<size_t>(w) * h, {0, 0, 0, 1});
+        const float threshold = p.bloomThreshold, knee = 0.25f;
+        for (int i = 0; i < w * h; ++i) {
+            const PixelF& px = img.pixels[i];
+            const float L = 0.2126f * px.r + 0.7152f * px.g + 0.0722f * px.b;
+            if (L <= 1e-6f) continue;
+            float soft = std::clamp(L - threshold + knee, 0.0f, 2.0f * knee);
+            soft = soft * soft / (4.0f * knee + 1e-5f);
+            const float contrib = std::max(soft, L - threshold) / std::max(L, 1e-5f);
+            const float scale = px.a * std::max(0.0f, contrib);
+            bright[i] = {px.r * scale, px.g * scale, px.b * scale, 1.0f};
+        }
+        auto down2 = [](const std::vector<PixelF>& src, int sw, int sh, int& dw, int& dh) {
+            dw = sw / 2 + sw % 2; dh = sh / 2 + sh % 2;
+            std::vector<PixelF> dst(static_cast<size_t>(dw) * dh);
+            for (int y = 0; y < dh; ++y)
+                for (int x = 0; x < dw; ++x) {
+                    const PixelF& a = src[std::min(2 * y, sh - 1) * sw + std::min(2 * x, sw - 1)];
+                    const PixelF& b = src[std::min(2 * y, sh - 1) * sw + std::min(2 * x + 1, sw - 1)];
+                    const PixelF& c = src[std::min(2 * y + 1, sh - 1) * sw + std::min(2 * x, sw - 1)];
+                    const PixelF& d = src[std::min(2 * y + 1, sh - 1) * sw + std::min(2 * x + 1, sw - 1)];
+                    dst[y * dw + x] = {0.25f * (a.r + b.r + c.r + d.r),
+                                       0.25f * (a.g + b.g + c.g + d.g),
+                                       0.25f * (a.b + b.b + c.b + d.b), 1.0f};
+                }
+            return dst;
+        };
+        int w0, h0, w1, h1, w2, h2;
+        auto l0 = refBlur(down2(bright, w, h, w0, h0), w0, h0, std::clamp(std::min(w, h) / 48, 2, 12));
+        auto l1 = refBlur(down2(l0, w0, h0, w1, h1), w1, h1, std::clamp(std::min(w, h) / 32, 2, 14));
+        auto l2 = refBlur(down2(l1, w1, h1, w2, h2), w2, h2, std::clamp(std::min(w, h) / 24, 3, 18));
+        const float tintR = 1.0f + 0.35f * 0.5f, tintG = 1.0f + 0.10f * 0.5f, tintB = 1.0f - 0.40f * 0.5f;
+        const float strength = 0.6f * 1.35f;
+
+        float maxDiff = 0.0f;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const float nx = (static_cast<float>(x) + 0.5f) / static_cast<float>(w);
+                const float ny = (static_cast<float>(y) + 0.5f) / static_cast<float>(h);
+                const PixelF b0 = refBilinear(l0, w0, h0, nx * w0 - 0.5f, ny * h0 - 0.5f);
+                const PixelF b1 = refBilinear(l1, w1, h1, nx * w1 - 0.5f, ny * h1 - 0.5f);
+                const PixelF b2 = refBilinear(l2, w2, h2, nx * w2 - 0.5f, ny * h2 - 0.5f);
+                auto scr = [](float base, float glow) {
+                    return base + glow - std::min(base, 1.0f) * std::min(glow, 1.0f);
+                };
+                const float er = scr(img.pixels[y * w + x].r,
+                                     (0.5f * b0.r + 0.32f * b1.r + 0.18f * b2.r) * strength * tintR);
+                const float eg = scr(img.pixels[y * w + x].g,
+                                     (0.5f * b0.g + 0.32f * b1.g + 0.18f * b2.g) * strength * tintG);
+                const float eb = scr(img.pixels[y * w + x].b,
+                                     (0.5f * b0.b + 0.32f * b1.b + 0.18f * b2.b) * strength * tintB);
+                const PixelF& got = out.at(x, y);
+                maxDiff = std::max({maxDiff, std::fabs(got.r - er), std::fabs(got.g - eg),
+                                    std::fabs(got.b - eb)});
+            }
+        CHECK(maxDiff <= 1e-5f);
+
+        // Thread-count determinism of bloom output (1/4/8/auto).
+        struct Guard { ~Guard() { detail::setThreadCountOverride(0); } } guard;
+        FloatImage t1, t4, t8, tAuto;
+        detail::setThreadCountOverride(1);
+        t1 = applyBokehFinish(img, ScalarField(w, h, 8.0f), p, ctx);
+        detail::setThreadCountOverride(4);
+        t4 = applyBokehFinish(img, ScalarField(w, h, 8.0f), p, ctx);
+        detail::setThreadCountOverride(8);
+        t8 = applyBokehFinish(img, ScalarField(w, h, 8.0f), p, ctx);
+        detail::setThreadCountOverride(0);
+        tAuto = applyBokehFinish(img, ScalarField(w, h, 8.0f), p, ctx);
+        CHECK(std::memcmp(t1.pixels.data(), t4.pixels.data(), t1.pixels.size() * sizeof(PixelF)) == 0);
+        CHECK(std::memcmp(t1.pixels.data(), t8.pixels.data(), t1.pixels.size() * sizeof(PixelF)) == 0);
+        CHECK(std::memcmp(t1.pixels.data(), tAuto.pixels.data(), t1.pixels.size() * sizeof(PixelF)) == 0);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -559,5 +758,7 @@ int main() {
     testFinishOddTinyAndMalformedSizes();
     testFinishAlphaHaloAndHiddenRgb();
     testFinishExtremeBlurRadiusKeepsEffectsAlive();
+    testPupilProfilesBothSigns();
+    testBloomParityWithReferencePyramid();
     return TEST_SUMMARY("bokeh_finish");
 }

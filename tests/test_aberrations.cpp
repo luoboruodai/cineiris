@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <vector>
 #include "core/aberrations.h"
 #include "core/iris_param_spec.h"
+#include "core/render_pipeline.h"
 #include "test_helpers.h"
 
 namespace {
@@ -1247,7 +1249,56 @@ void testMalformedBufferRejected() {
 
 }  // namespace
 
+void testWarpThreadPoolBitIdentityAndSignCA() {
+    // Sign-sensitive bokeh CA: zero CA exact identity, front/back signs swap red/blue ordering.
+    {
+        IrisParams p;
+        p.bokehCA = 0.0f;
+        const Color3 n = aliris::computeBokehCAScales(12.0f, p);
+        CHECK(n.r == 1.0f && n.g == 1.0f && n.b == 1.0f);
+        p.bokehCA = 0.6f;
+        const Color3 bg = aliris::computeBokehCAScales(12.0f, p);
+        const Color3 fg = aliris::computeBokehCAScales(-12.0f, p);
+        CHECK(bg.r < bg.b && fg.r > fg.b);
+        CHECK(bg.r < fg.r && bg.b > fg.b);
+    }
+
+    aliris::detail::setExecutorTestMaxHelpers(-1);
+    const int dims[][2] = {{1, 1}, {1, 19}, {23, 1}, {7, 5}, {641, 359}};
+    for (const auto& d : dims) {
+        FloatImage src(d[0], d[1]);
+        for (int y = 0; y < d[1]; ++y) {
+            for (int x = 0; x < d[0]; ++x) {
+                src.at(x, y) = {0.1f * (x + 1), 0.05f * (y + 1), 0.3f, 0.8f};
+            }
+        }
+        IrisParams p;
+        p.lensDistortion = 0.22f;
+        p.lateralCA = 2.4f;
+        p.opticCenterX = 0.37f;
+        p.opticCenterY = 0.62f;
+
+        aliris::detail::setThreadCountOverride(1);
+        aliris::detail::setExecutorTestMaxHelpers(-1);
+        const FloatImage ref = aliris::applyLensWarpAndLateralCA(src, p, RenderContext{});
+        for (int th : {4, 8, 0}) {
+            aliris::detail::setThreadCountOverride(th);
+            const FloatImage out = aliris::applyLensWarpAndLateralCA(src, p, RenderContext{});
+            CHECK(out.pixels.size() == ref.pixels.size() &&
+                  std::memcmp(out.pixels.data(), ref.pixels.data(),
+                              ref.pixels.size() * sizeof(PixelF)) == 0);
+        }
+        aliris::detail::setThreadCountOverride(0);
+        aliris::detail::setExecutorTestMaxHelpers(0);
+        const FloatImage inl = aliris::applyLensWarpAndLateralCA(src, p, RenderContext{});
+        CHECK(std::memcmp(inl.pixels.data(), ref.pixels.data(),
+                          ref.pixels.size() * sizeof(PixelF)) == 0);
+        aliris::detail::setExecutorTestMaxHelpers(-1);
+    }
+}
+
 int main() {
+    testWarpThreadPoolBitIdentityAndSignCA();
     testIdentityAndEdgeCases();
     testSwirl();
     testComa();

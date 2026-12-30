@@ -1,7 +1,5 @@
 #pragma once
-// CineIris for After Effects — Parameter IDs, Ranges, Popup Strings & Presets (Master-owned contract)
-// Single source of truth shared by AE bridge (seat 7), Bilingual UI (seat 8),
-// CMake/tests (seat 9), and Docs (seat 10).
+// KinoLens for After Effects — Permanent IDs, Popup Strings & Presets (Master-owned contract)
 
 #include "core/iris_types.h"
 
@@ -93,15 +91,41 @@ enum ParamID : int {
     PARAM_MIX = 66,
     PARAM_GRP_QUALITY_END = 67,
 
-    PARAM_COUNT = 68
+    // Group 7: Cinema Optics
+    PARAM_GRP_OPTICS_START = 68,
+    PARAM_PUPIL_PROFILE = 69,
+    PARAM_STREAK_AMOUNT = 70,
+    PARAM_STREAK_LENGTH = 71,
+    PARAM_GHOST_AMOUNT = 72,
+    PARAM_VEIL_AMOUNT = 73,
+    PARAM_FLARE_THRESHOLD = 74,
+    PARAM_COATING_TINT = 75,
+    PARAM_VIGNETTE_STOPS = 76,
+    PARAM_GRP_OPTICS_END = 77,
+
+    // Group 8: Film & Framing
+    PARAM_GRP_FILM_START = 78,
+    PARAM_HALATION_AMOUNT = 79,
+    PARAM_HALATION_RADIUS = 80,
+    PARAM_GRAIN_AMOUNT = 81,
+    PARAM_GRAIN_SIZE = 82,
+    PARAM_GRAIN_CHROMA = 83,
+    PARAM_GRAIN_SEED = 84,
+    PARAM_ROLLOFF = 85,
+    PARAM_BLACK_POINT = 86,
+    PARAM_BARS_ASPECT = 87,
+    PARAM_CUSTOM_ASPECT = 88,
+    PARAM_GRP_FILM_END = 89,
+
+    PARAM_COUNT = 90
 };
 
-// Static lifetime popup choice strings (AE requires '|' separated, static lifetime, <=31 chars per item).
+// Static lifetime popup choice strings (AE requires '|' separated, static lifetime, <=31 UTF-8 bytes per item).
 namespace popup_choices {
 inline constexpr const char* kUILanguage =
     "中英双语 Bilingual|中文|English";
 inline constexpr const char* kLensPreset =
-    "DoubleGauss 50 标准|Petzval 85 旋焦|Anamorphic 宽银幕|Vintage 35 复古|Custom 自定义";
+    "DoubleGauss 50 标准|Petzval 85 旋焦|Anamorphic 宽银幕|Vintage 35 复古|Custom 自定义|CinemaScope 电影宽幅";
 inline constexpr const char* kDepthSource =
     "自动景深 Auto|外部深度层 Depth Layer|Alpha 通道|径向深度 Radial|平面 Flat";
 inline constexpr const char* kDepthMode =
@@ -112,6 +136,10 @@ inline constexpr const char* kQuality =
     "草稿 Draft 32|预览 Preview 96|标准 Standard 256|最终 Final 768";
 inline constexpr const char* kDisplayMode =
     "最终成像 Beauty|深度图 Depth|弥散圆 CoC|光圈预览 Aperture";
+inline constexpr const char* kPupilProfile =
+    "原始 Native|柔心 Soft|环形 Ring";
+inline constexpr const char* kBarsAspect =
+    "关闭 Off|1.85:1|2.00:1|2.39:1|2.76:1|自定义 Custom";
 }  // namespace popup_choices
 
 inline int samplesForQuality(QualityLevel q) {
@@ -161,6 +189,7 @@ inline void applyLensPreset(LensPreset preset, IrisParams& p) {
             p.deakinizer = 0.35f;
             p.breathingAmount = 0.45f;
             break;
+        case LensPreset::CinemaScope:
         case LensPreset::Anamorphic40:
             p.blurRadiusPx = 32.0f;
             p.apertureShape = ApertureShape::Round;
@@ -194,8 +223,20 @@ inline void applyLensPreset(LensPreset preset, IrisParams& p) {
             break;
         case LensPreset::Custom:
         default:
-            break;
+            return;
     }
+
+    // Restore neutral v2 optics when switching back to any v1 lens. Film stays independent.
+    const IrisParams defaults{};
+    const bool scope = preset == LensPreset::CinemaScope;
+    p.pupilProfile = scope ? PupilProfile::Soft : defaults.pupilProfile;
+    p.streakAmount = scope ? 0.35f : defaults.streakAmount;
+    p.streakLength = scope ? 0.22f : defaults.streakLength;
+    p.ghostAmount = scope ? 0.08f : defaults.ghostAmount;
+    p.veilAmount = scope ? 0.04f : defaults.veilAmount;
+    p.flareThreshold = defaults.flareThreshold;
+    p.coatingTint = defaults.coatingTint;
+    p.vignetteStops = scope ? 0.7f : defaults.vignetteStops;
 }
 
 }  // namespace aliris

@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="docs/images/hero-banner.png" width="100%" alt="CineIris 电影光学景深">
+<img src="docs/images/hero-banner.png" width="100%" alt="KinoLens 电影光学镜头">
 
-# CineIris 电影光学景深
+# KinoLens 电影光学镜头 v2.0.0
 
-**在 After Effects 里塑造焦外光斑，让焦点随镜头呼吸。**
+**塑造焦外光斑、精准拉焦，在 After Effects 中叠加电影光学与胶片质感。**
 
-[![v1.0.0](https://img.shields.io/badge/release-v1.0.0-b67a38)](https://github.com/luoboruodai/cineiris/releases/tag/v1.0.0)
+[![release-v2.0.0](https://img.shields.io/badge/release-v2.0.0%20draft-b67a38)](https://github.com/luoboruodai/cineiris/releases)
 ![macOS universal arm64 + x86_64](https://img.shields.io/badge/macOS-arm64%20%2B%20x86__64-262c38)
 [![AE 2022+ target](https://img.shields.io/badge/AE%20target-2022%2B-6554c0)](docs/INSTALL.md)
 [![MIT](https://img.shields.io/badge/license-MIT-24796c)](LICENSE)
@@ -15,92 +15,148 @@
 ![MFR](https://img.shields.io/badge/CPU-MFR-24796c)
 [![Core CI](https://github.com/luoboruodai/cineiris/actions/workflows/ci.yml/badge.svg)](https://github.com/luoboruodai/cineiris/actions/workflows/ci.yml)
 
-[English](README.md) · **简体中文** · [下载 v1.0.0](https://github.com/luoboruodai/cineiris/releases/tag/v1.0.0) · [参数手册](docs/PARAMETERS.md)
+[English](README.md) · **简体中文** · [发布页 / Releases](https://github.com/luoboruodai/cineiris/releases) · [参数手册（ID 0–89）](docs/PARAMETERS.md)
 
 </div>
 
-远处的街灯可以化成柔和的光斑，也可以沿画面边缘旋出一圈多边形。CineIris 是一款原生 AE 插件，既能单独处理素材，也能通过调整图层作用于整个合成。先用自动景深试镜，再接入深度图精确控制移焦。
+KinoLens 电影光学镜头 是一款原生 After Effects 插件，集镜头景深、光斑性格、电影光学（横向光芒、鬼影、雾状眩光、暗角）与胶片画幅（光晕、颗粒、影调、遮幅）于一体。既可作用于单个素材图层，也能通过顶部调整图层处理整个合成。没有 Z 通道的素材可直接使用自动景深，三维合成也可接入外部深度层精确移焦。
+
+> **v2.0.0 身份信息：** 插件包 `KinoLens.plugin`、菜单/分类 **KinoLens**、显示名 **KinoLens 电影光学镜头**、matchName **`KinoLens_CinemaLens`**、Bundle ID **`com.luoboruodai.kinolens`**、版本 **2.0.0**（`0x00100600`）。GitHub 仓库仍为 `luoboruodai/cineiris`，C++ 命名空间仍为 `aliris`。
 
 ## 核心特性
 
-| 控制项 | 试试这样调 |
+| 镜头与电影感控制项 | 可以试试什么 |
 | --- | --- |
-| 对焦 | 可用自动景深、外部深度层、Alpha、径向或平面深度。先看弥散圆（CoC），再判断哪里需要虚化。 |
-| 光圈 | 调叶片数和圆度，切换心形、星形，或用自己的贴图定义光斑。 |
-| 像差 | 叠加 Petzval 旋焦、彗差和猫眼效果，观察画面边缘的光斑如何变化。 |
-| 呼吸效应 | 给移焦打上关键帧，再调节构图随焦点变化的幅度。 |
-| 工作流程 | 参数名可切换中文、英文或中英双语。草稿用 32 次采样，最终成像最高可选 768 次。 |
+| 对焦与深度 | 自动亮度/梯度景深、外部深度层、Alpha、径向或平面深度；渲染前用弥散圆视图确认焦点。 |
+| 光圈结构 | 叶片数、圆度、收缩旋转、心形/星形/五瓣花/猫眼或自定义光圈贴图，焦前光斑自动翻转 180°。 |
+| 像差与呼吸 | Petzval 旋焦、彗差、像散、口径蚀、焦外/倍率色差、镜头畸变、对焦呼吸、洋葱圈与边缘亮环。 |
+| 光瞳分布（新 ID 69） | 原始 Native、**柔心 Soft**（`1−0.85r²`）或**环形 Ring**（`0.15+1.85r⁴`）瞳孔能量分布，前后焦均生效。 |
+| 电影光学（新 ID 70–76） | HDR 横向**光芒 Streak**、三个放大倍率的**镜片鬼影 Ghosts**、大尺度**雾状眩光 Veil**、眩光阈值、只染反射光的**镀膜颜色**，以及最远角精确达到指定 EV 的 cos⁴ **暗角**。 |
+| 胶片与画幅（新 ID 78–89） | 亮核外缘的红暖**胶片光晕**、手动**黑场基准**、保色相的**高光压缩**、随亮度变化的**胶片颗粒**（色度混合 + 可动画整数种子）、精确边缘覆盖率的**画幅遮幅**（1.85 / 2.00 / 2.39 / 2.76 / 自定义）。 |
+| CinemaScope 预设（ID 2 = 6） | 采用 Anamorphic40 配置并写入 Soft 光瞳、光芒 0.35（长度 0.22）、鬼影 0.08、雾状眩光 0.04、阈值 0.8、镀膜 `(128,191,255)` 与暗角 0.7 EV。选择预设 1–4 会把 ID 69–76 复位为中性默认；Custom 与胶片组互不干扰。 |
+| 工作流与三语界面 | **中英双语 / 中文 / English** 一键切换：**8 个可折叠分组、73 个数值/颜色/弹窗控件、89 个显式注册项**（`PARAM_COUNT = 90`，共 9 个静态下拉菜单）。参数置灰时保留数值与关键帧。 |
+
+## 成像管线
+
+~~~text
+深度与弥散圆 CoC → 归一化光瞳（Native/Soft/Ring）→ 景深收集（均匀或通用路径）→ 畸变与横向色差
+→ 对焦呼吸 → v1 焦外润饰（Deakinizer / 弧光 / 彩色光环 / 柔光 Bloom）
+→ applyLensOptics（横向光芒 / 鬼影 / 雾状眩光 / 镀膜色 / 曝光暗角）
+→ applyFilmFinish（光晕 / 黑场 / 高光压缩 / 颗粒 / 画幅遮幅）
+→ 预乘感知的效果混合 Mix % 与数值清洗
+~~~
+
+弥散圆正负号区分前景与背景。**Mix = 0** 和三个诊断显示视图会绕过全部 v2 新效果。新数值控件要求 **显示模式 = 最终成像 Beauty**；深度图、CoC、光圈预览不受新参数影响。即使 **虚化半径 = 0**，只要开启了光效或胶片参数，后处理阶段依然会执行（仅打开光瞳分布本身不会触发零模糊后处理）。
+
+## 身份变更与 v1 工程迁移
+
+**KinoLens v2.0.0 使用了新的 AE 匹配名：`KinoLens_CinemaLens`（v1 为 `CineIris_OpticalDoF`）。**
+
+- After Effects 按 **matchName** 关联工程中的效果实例，而不只是看显示名称或数字参数磁盘 ID。虽然 v2 完整保留了 v1 的磁盘 ID `1`–`67` 及其类型与顺序，**旧工程中的 CineIris 实例不会自动变成 KinoLens**。
+- **继续正常打开 v1 工程：** 在同一台机器上同时保留 `CineIris.plugin` 和 `KinoLens.plugin`。两者的插件包名、Bundle ID 与 matchName 都不同，可以在 MediaCore 目录中共存。凡是要继续渲染 v1 工程的机器，都不要删除 CineIris。
+- **手动迁移镜头：** 为图层施加 **效果 > KinoLens > KinoLens 电影光学镜头**（或新建调整图层），手动搬移参数与关键帧（包括外部深度层、光圈贴图层引用），确认无误后再关闭或移除旧的 CineIris 实例。确认某台机器不再打开 v1 工程后，退出 AE 并从两个 MediaCore 目录移出 `CineIris.plugin`（以及旧版 `ALIris.plugin`）。
+- 详细步骤与校验见 [docs/INSTALL.md](docs/INSTALL.md)。
 
 ## 效果图廊
 
-![CineIris 光圈形状](docs/images/gallery-bokeh-shapes.png)
+以下已换用 KinoLens 品牌图版的图片展示底层光学核心的光斑形状、像差、呼吸与调整图层效果；v2 专属的光芒、光晕、颗粒与遮幅效果可用 CLI 加 `--v2-scenes` 离线渲染。
 
-**光圈形状** · 看同一颗失焦灯点的轮廓如何随光圈形状改变。
+![KinoLens 光圈形状](docs/images/gallery-bokeh-shapes.png)
 
-![CineIris 旋焦与像差](docs/images/gallery-swirl-aberration.png)
+**光圈形状** · 观察同一颗失焦灯点的轮廓如何随光圈形状改变。
 
-**旋焦与像差** · 从中心看到四角，留意边缘光斑的朝向。
+![KinoLens 旋焦与像差](docs/images/gallery-swirl-aberration.png)
 
-![CineIris 镜头呼吸与宽银幕光斑](docs/images/gallery-breathing-anamorphic.png)
+**旋焦与像差** · 从中心看到四角，留意边缘光斑朝向的变化。
 
-**镜头呼吸与宽银幕光斑** · 对比移焦前后的取景范围，再看光斑的长宽比例。
+![KinoLens 镜头呼吸与宽银幕光斑](docs/images/gallery-breathing-anamorphic.png)
 
-![CineIris 调整图层](docs/images/adjustment-layer-demo.png)
+**镜头呼吸与宽银幕光斑** · 对比移焦前后的取景范围与光斑长宽比例。
 
-**调整图层** · 把效果放在上方的调整图层，统一处理下方可见图层的合成结果。
+![KinoLens 调整图层](docs/images/adjustment-layer-demo.png)
+
+**调整图层** · 把效果放在图层堆栈上方的调整图层，统一处理下方可见图层的合成结果。
 
 ## 快速上手
 
-1. 退出 AE，解压 [macOS 发布包](https://github.com/luoboruodai/cineiris/releases/tag/v1.0.0)，将 `CineIris.plugin` 复制到一个 [MediaCore 目录](docs/INSTALL.md)。
+1. 退出 AE，解压 `KinoLens-v2.0.0-macOS-universal.zip`（见 [发布页 Releases](https://github.com/luoboruodai/cineiris/releases)；正式数据回填前属于草案状态），把 `KinoLens.plugin` 复制到一个 [MediaCore 目录](docs/INSTALL.md)。
 2. 重启 AE，在素材上方新建并选中**调整图层**。
-3. 选择 **效果 > CineIris > CineIris 电影光学景深**，也可以把效果拖到调整图层上。
-4. 试试 **Petzval 85 旋焦**，调整**虚化半径**和**焦点位置**。用**弥散圆**检查焦点，导出前把显示模式切回**最终成像**。
+3. 选择 **效果 > KinoLens > KinoLens 电影光学镜头**（英文菜单：**Effect > KinoLens > KinoLens 电影光学镜头**）。
+4. 试试 **Petzval 85 旋焦** 或 **CinemaScope 电影宽幅**，调节**虚化半径**与**焦点位置**，再打开**电影光学**和**胶片与画幅**体验光芒、光晕、颗粒与遮幅。导出前记得把显示模式从弥散圆切回**最终成像**。
 
-## 成像原理
+## 性能与基准测试账本
 
-~~~text
-深度与焦点 → 带正负号的弥散圆 → 光圈采样与像差 → 光斑与质感 → 效果混合
+目标列是冻结的 v2 架构门槛；实测列来自最终 `KinoLens.plugin` 在本机 Apple M5 Pro **高后台负载**（用户同时运行 AE 2026/2027 及其他任务，负载均值约 267）下的 `bench_render` v1/v2 交替配对实测（每例 1 次预热 / 3 帧计时，640×360 Standard 256 采样）。整套 12 场景 CPU 总耗时降低 **10.7×**（63.44s → 5.95s）。严格的「全场景 30×」门槛**未全部达成**，未达标项已逐项如实列出。
+
+| 指标 | 契约目标 / 门槛 | v2 实测值 |
+| --- | --- | --- |
+| 场景 `02` Round，640×360 Standard，自动线程 | 配对加速 ≥30× 且中位数 <500 ms | v1 3,694.6 ms → v2 中位数 **193.7 ms（19.1×）**，<500 ms 达标；干净窗口最佳 48.9 ms（56.3×）；负载下未达 30× |
+| 其余六个给定场景（03、04、05、06、08、09） | 目标各 ≥30×；09 目标 <333 ms | 03 **95.5 ms（58.4×）** 达标；04 1,451 ms（4.4×）、05 849 ms（5.5×）、06 424 ms（9.2×）、08 439 ms（10.1×）、09 934 ms（9.0×）——未达目标，如实列出 |
+| 典型镜头 (i)：CLI 合成颜色 + AutoLumaGradient，其余为 `IrisParams{}` | 中位数 <100 ms | 实测中位数 **282.6 ms**（较 v1 提升 14.2×）——高负载下高于目标 |
+| 典型镜头 (ii)：CLI 04 外部深度渐变 / 前景 | 单项中位数 <100 ms | 实测中位数 **296.5 ms**（较 v1 提升 16.1×）——高负载下高于目标 |
+| 典型镜头 (iii)：CLI 03 仅改为 8 px 半径 | 单项中位数 <100 ms | 实测中位数 **49.0 ms**（**70.8×**）——**达标** |
+| 独立电影光效预算（光芒+鬼影+雾光+暗角组合） | 模块目标 ≤10 ms | 最小 **4.8–6.1 ms**（干净中位 5.9–7.1 ms）——**达标** |
+| 胶片与画幅模块预算 | 模块目标 ≤12 ms | 批次最小 **2.7–2.8 ms**——**达标** |
+| AE 2026/2027 宿主无缓存重复渲染与 MFR 吞吐 | 宿主典型镜头 <100 ms，MFR 开关双向、图层类型与色深记录 | 待隔离宿主会话实测（见版本说明） |
+
+运行配对基准测试并生成 Markdown 账本（包含中位数、最近秩 p95、加速比、各阶段耗时、活动像素比例、二进制 SHA-256、冷启动与用户态 CPU 时间）：
+
+~~~sh
+./build/bench_render \
+  --v1 work/v2_bench/v1_cli_kinoharness \
+  --v2 build/kinolens_cli_render \
+  --thread-caps auto,1,4,8 \
+  --out work/v2_bench/kinolens_v2_bench_ledger.md
 ~~~
-
-弥散圆的正负号区分前景和背景，绝对值决定虚化半径。开启呼吸效应后，取景范围会随焦点移动而变化。
 
 ## 从源码构建
 
-安装 CMake 3.21 及以上版本和支持 C++17 的编译器后，无需 Adobe SDK 即可构建核心库、测试和离线渲染器。
+安装 CMake 3.21+ 与支持 C++17 的编译器后，无需 Adobe SDK 即可构建核心库、测试、基准程序和离线渲染器（无 SDK 时 `AUTO` 自动跳过插件目标）：
 
 ~~~sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCINEIRIS_BUILD_AE_PLUGIN=OFF -DBUILD_TESTING=ON
-cmake --build build --parallel 3
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DKINOLENS_BUILD_AE_PLUGIN=OFF -DBUILD_TESTING=ON
+cmake --build build --parallel
 ctest --test-dir build --output-on-failure
-./build/cineiris_cli_render --out-dir build/renders
+./build/kinolens_cli_render --out-dir build/renders
 python3 scripts/check_render_stats.py build/renders
 ~~~
 
-如需构建完整插件，请设置 `AE_SDK_ROOT` 并参阅 [macOS 构建指南](docs/INSTALL.md)。
+CMake 目标与二进制名称：
+
+- `kinolens_core` — 静态 C++17 光学核心库（包含 `gather_uniform`、`lens_optics`、`film_finish`）。
+- `kinolens_cli_render` → `./build/kinolens_cli_render` — 默认无参数运行渲染原 12 张 PPM 场景；`--dump-raw <dir>` 在计时之外写出 PPM 之前的 float32 `.kraw` 数据；加 `--v2-scenes` 才会追加 23 号之后的 v2 展示场景。
+- `bench_render` → `./build/bench_render` — 独立基准测试可执行文件（特意不注册为 CTest 测试）。
+- `test_gather_uniform`、`test_lens_optics`、`test_film_finish`、`test_v2_parity` — v2 测试套件。`test_v2_parity` 只有在传入 `-DKINOLENS_V1_GOLDEN_DIR=<目录>` 时才注册进 CTest，否则直接用 `--ref <v1原始数据目录>` 运行。
+- 插件开关：`-DKINOLENS_BUILD_AE_PLUGIN=ON|OFF|AUTO`（同时保留旧别名 `-DCINEIRIS_BUILD_AE_PLUGIN=...`）。绝不全局开启 `-mavx2` 或 `-ffast-math`；x86_64 AVX2 内核通过独立编译单元或函数级 target 属性隔离，并在运行前检测 CPU 支持。
+
+完整插件 `KinoLens.plugin`（macOS arm64 + x86_64 通用包，含 `kinolens.pipl` 与 `KinoLens.rsrc`）需设置 `AE_SDK_ROOT`，步骤见 [docs/INSTALL.md](docs/INSTALL.md)。
 
 ## 项目结构
 
-- [src/core](src/core) · `cineiris_core` 光学模型与渲染管线
-- [src/ae](src/ae) · AE 接口、参数和资源
-- [tests](tests) · CTest 测试、离线渲染器与 AE 验证脚本
-- [scripts](scripts) · 构建、打包与图像检查
+- [src/core](src/core) · `kinolens_core` 光学核心、gather、镜片元件与胶片收尾
+- [src/ae](src/ae) · AE 宿主桥接、三语控件、PiPL / Rez / plist 身份信息
+- [tests](tests) · CTest 测试套件、CLI 渲染与取数器、一致性门禁与 `bench_render`
+- [scripts](scripts) · 构建、v1 测试桩编译、包体与 PiPL 校验、带隐私门禁的可复现打包与图片检查
 
 ## 文档
 
-[安装与排错](docs/INSTALL.md) · [全部 67 个参数槽位](docs/PARAMETERS.md) · [版本说明](docs/RELEASE_NOTES_v1.0.0.md)
+[安装、与 CineIris 共存及迁移说明](docs/INSTALL.md) · [全部 89 项参数（ID 0–89）](docs/PARAMETERS.md) · [v2.0.0 发布说明（草案，含 Pending 项）](docs/RELEASE_NOTES_v2.0.0.md) · [历史 v1.0.0 发布说明](docs/RELEASE_NOTES_v1.0.0.md)
 
 ## 验证范围
 
-| 范围 | 验证结果 |
+| 范围 | 验证状态 |
 | --- | --- |
-| 离线验证通过 | macOS 通用构建（arm64 + x86_64）、CTest 9/9（含 ASan/UBSan/TSan 零报错的压力测试与 1/4/8 线程逐位一致性测试）、CLI 离线渲染 12/12、GitHub Actions `Core CI`（`macos-latest` + `ubuntu-latest`）双平台通过。 |
-| AE 2026（26.5.4）宿主实测通过 | 最终版 `CineIris.plugin` v1.0.0（`CineIris_OpticalDoF`）：验收脚本 22/22 步、37 张渲染、101 项宿主检查全部零失败——涵盖调整图层（含与普通图层逐像素一致性）、外部深度图层、55/55 参数名在中文 / English / 双语间实时切换并还原、8/16/32 位色深、呼吸效应关键帧与 19 项参数有效性扫描。 |
-| 尚未验证 | AE 2022 及以上为目标范围。其他版本（包括 AE 2027 图形界面交互）及 Premiere Pro 尚未实测。源码含 Windows 资源文件（`.rc`），未发布或测试 Windows 二进制包。 |
+| v2.0.0 离线构建与单元/压力测试 | **Pending（待主控实测）** — 待 A–E 各组模块合入后由主控运行统一 Release 构建（见[发布说明](docs/RELEASE_NOTES_v2.0.0.md)）。 |
+| v1↔v2 图像一致性与性能门槛 | **Pending** — 等待参考机器真实配对运行（`test_v2_parity --ref ...` 与 `bench_render` 账本）。 |
+| v2.0.0 插件包、PiPL 与发行压缩包 | **Pending** — 待对真实构建出的 `KinoLens.plugin` 运行 `verify_bundle.py` 与 `package_release.py`（预期压缩包名 `KinoLens-v2.0.0-macOS-universal.zip`）。 |
+| AE 宿主实测 | **Pending** — 仅在未来单独授权的隔离会话中进行，不触碰当前正在运行的 AE 2026/2027 用户会话。 |
+| 历史 v1.0.0 基线 | 完整保留在 [docs/RELEASE_NOTES_v1.0.0.md](docs/RELEASE_NOTES_v1.0.0.md) 与冻结的 `b2ba653` 参考工作区中。v1 的测试结果**不代表** v2.0.0 已通过验收。 |
 
 ## 致谢
 
-灵感来自 [阿雷A_Lei](https://www.bilibili.com/video/BV1kimSzmEYs/) 的 Nuke 工具 **AL_Iris 2.1**。CineIris 面向 After Effects，以 C++ 独立重新实现，与原作者无隶属或合作关系。
+灵感来自 [阿雷A_Lei](https://www.bilibili.com/video/BV1kimSzmEYs/) 的 Nuke 工具 **AL_Iris 2.1**。KinoLens 面向 After Effects 以 C++ 独立实现，与原作者无隶属或合作关系。电影光学与胶片画幅模型为原创图像空间模型，不宣称实测匹配某款 ARRI 胶片底片响应。
 
 ## 许可证
 
-[MIT](LICENSE) · Copyright (c) 2026 CineIris Contributors
+[MIT](LICENSE) · Copyright (c) 2026 KinoLens Contributors（仓库 `luoboruodai/cineiris`）

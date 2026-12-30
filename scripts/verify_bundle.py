@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Inspect and verify a built CineIris universal macOS .plugin bundle.
+"""Inspect and verify a built KinoLens universal macOS .plugin bundle.
 
-Default target: build/CineIris.plugin (override with --bundle <path>, a
+Default target: build/KinoLens.plugin (override with --bundle <path>, a
 positional path, or $BUNDLE_NAME / $PLUGIN_NAME). Expected PiPL identity comes
-from src/ae/ali_iris_identity.h (override with --identity / $CINEIRIS_IDENTITY_HEADER
+from src/ae/ali_iris_identity.h (override with --identity / $KINOLENS_IDENTITY_HEADER
 or individual --expect-* flags).
 
 Checks:
@@ -38,15 +38,15 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import make_pipl  # noqa: E402
 
-# CineIris v1.0.0 expected identity (fallbacks when the identity header is unreadable).
-DEFAULT_BUNDLE_STEM = "CineIris"
-DEFAULT_BUNDLE_ID = "com.luoboruodai.cineiris"
-DEFAULT_BUNDLE_VERSION = "1.0.0"
-DEFAULT_DISPLAY_NAME = "CineIris 电影光学景深"
-DEFAULT_MATCH_NAME = "CineIris_OpticalDoF"
-DEFAULT_CATEGORY = "CineIris"
+# KinoLens v2.0.0 expected identity (fallbacks when the identity header is unreadable).
+DEFAULT_BUNDLE_STEM = "KinoLens"
+DEFAULT_BUNDLE_ID = "com.luoboruodai.kinolens"
+DEFAULT_BUNDLE_VERSION = "2.0.0"
+DEFAULT_DISPLAY_NAME = "KinoLens 电影光学镜头"
+DEFAULT_MATCH_NAME = "KinoLens_CinemaLens"
+DEFAULT_CATEGORY = "KinoLens"
 DEFAULT_ENTRY = "EffectMain"
-DEFAULT_PIPL_VERSION = 0x00080600
+DEFAULT_PIPL_VERSION = 0x00100600
 DEFAULT_FLAGS = 0x06000000
 DEFAULT_FLAGS2 = 0x00001410
 
@@ -103,7 +103,7 @@ def parse_derez_pipl_bytes(derez_text: str) -> bytes:
 def resolve_exe_name(bundle: Path, plist: Path, override: str = None) -> str:
     """Resolve the Mach-O executable name.
 
-    Precedence: explicit --exe-name / $CINEIRIS_EXE_NAME > Info.plist CFBundleExecutable
+    Precedence: explicit --exe-name / $KINOLENS_EXE_NAME > Info.plist CFBundleExecutable
     > sole file in Contents/MacOS > bundle stem.
     """
     if override:
@@ -366,14 +366,14 @@ def main() -> int:
     default_bundle = REPO_ROOT / "build" / f"{default_stem}.plugin"
     default_identity = make_pipl.default_identity_header(REPO_ROOT)
 
-    parser = argparse.ArgumentParser(description="Verify a built CineIris macOS .plugin bundle")
+    parser = argparse.ArgumentParser(description="Verify a built KinoLens macOS .plugin bundle")
     parser.add_argument("bundle_pos", nargs="?", default=None, metavar="bundle",
                         help=f"Path to .plugin bundle (default: build/{default_stem}.plugin)")
     parser.add_argument("--bundle", dest="bundle_opt", default=None,
                         help="Path to .plugin bundle (flag form of the positional argument)")
-    parser.add_argument("--exe-name", default=os.environ.get("CINEIRIS_EXE_NAME") or os.environ.get("ALI_EXE_NAME"),
+    parser.add_argument("--exe-name", default=os.environ.get("KINOLENS_EXE_NAME") or os.environ.get("CINEIRIS_EXE_NAME") or os.environ.get("ALI_EXE_NAME"),
                         help="Mach-O executable name override (default: Info.plist CFBundleExecutable)")
-    parser.add_argument("--rsrc-name", default=os.environ.get("CINEIRIS_RSRC_NAME") or os.environ.get("ALI_RSRC_NAME"),
+    parser.add_argument("--rsrc-name", default=os.environ.get("KINOLENS_RSRC_NAME") or os.environ.get("CINEIRIS_RSRC_NAME") or os.environ.get("ALI_RSRC_NAME"),
                         help="Resource file name override (default: <exe>.rsrc or sole *.rsrc)")
     parser.add_argument("--identity", type=Path, default=default_identity,
                         help="Path to identity header for byte-parity & expected PiPL values")

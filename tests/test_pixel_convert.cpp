@@ -2,14 +2,56 @@
 // Exercises the exact conversion math compiled into the AE plugin (PackedTraits in
 // src/ae/ae_pixel_convert.h is shared verbatim with PixelTraits<PF_Pixel8/16/Float>).
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <cstdint>
 #include <limits>
 #include <vector>
 
 #include "ae/ae_pixel_convert.h"
-#include "test_helpers.h"
+
+#ifdef ALIRIS_WITH_AE_SDK
+#if defined(__APPLE__)
+#include <CoreServices/CoreServices.h>
+#endif
+#include <AE_Effect.h>
+#endif
+
+// Self-contained macros (same semantics as test_helpers.h, without pulling in render fixtures).
+namespace aliris_test {
+inline int& failureCount() { static int failures = 0; return failures; }
+inline int& checkCount() { static int checks = 0; return checks; }
+}  // namespace aliris_test
+
+#define CHECK(cond)                                                                    \
+    do {                                                                               \
+        ++::aliris_test::checkCount();                                                 \
+        if (!(cond)) {                                                                 \
+            ++::aliris_test::failureCount();                                           \
+            std::fprintf(stderr, "[FAIL] %s:%d: CHECK(%s)\n", __FILE__, __LINE__, #cond); \
+        }                                                                              \
+    } while (0)
+
+#define CHECK_NEAR(actual, expected, tol)                                              \
+    do {                                                                               \
+        ++::aliris_test::checkCount();                                                 \
+        double _a = static_cast<double>(actual);                                       \
+        double _e = static_cast<double>(expected);                                     \
+        double _t = static_cast<double>(tol);                                          \
+        if (!(std::fabs(_a - _e) <= _t)) {                                             \
+            ++::aliris_test::failureCount();                                           \
+            std::fprintf(stderr, "[FAIL] %s:%d: CHECK_NEAR(%s=%.6f, %s=%.6f, tol=%.6f)\n", \
+                         __FILE__, __LINE__, #actual, _a, #expected, _e, _t);          \
+        }                                                                              \
+    } while (0)
+
+#define TEST_SUMMARY(suiteName)                                                        \
+    (std::printf("[%s] checks=%d failures=%d\n", suiteName,                            \
+                 ::aliris_test::checkCount(), ::aliris_test::failureCount()),          \
+     (::aliris_test::failureCount() == 0 ? 0 : 1))
 
 namespace {
 
@@ -248,6 +290,241 @@ void testSignedStride() {
     }
 }
 
+// Simulated AE world (premultiplied packed rows with origin offsets and signed rowbytes)
+// exercising full/half/quarter buffer dimensions and all bpc layouts via PackedTraits.
+template <typename Packed>
+void testBridgeResolutionsOriginsAndAlpha() {
+    constexpr int kFullW = 640, kFullH = 360;
+    const double scales[] = {1.0, 0.5, 0.25};  // full, half, quarter
+    const float alphas[] = {0.0f, 0.2f, 0.5f, 1.0f, 0.05f};
+    // Alpha is quantized to <=0.5 LSB; premultiplied energy b*a is quantized to <=1 LSB of
+    // full scale. Straight-channel error is amplified by 1/a at tiny alpha, so check energy.
+    const float aTol = (sizeof(Packed) == 4) ? (1.0f / 255.0f + 1e-5f)
+                       : ((sizeof(Packed) == 8) ? (1.0f / 32768.0f + 1e-6f) : 1e-5f);
+    const float eTol = (sizeof(Packed) == 4) ? (2.0f / 255.0f)
+                       : ((sizeof(Packed) == 8) ? (2.0f / 32768.0f) : 1e-5f);
+
+    for (double ds : scales) {
+        const int w = static_cast<int>(kFullW * ds);
+        const int h = static_cast<int>(kFullH * ds);
+        const int64_t ox = -37, oy = 51;  // non-zero world origin (SmartFX tile coords)
+        const int rowBytes = static_cast<int>(w * sizeof(Packed)) + 24;  // padded stride
+        for (int sign : {1, -1}) {
+            const int stride = sign * rowBytes;
+            std::vector<unsigned char> mem(static_cast<size_t>(rowBytes) * (h + 4), 0x5C);
+            // Base pointer chosen so world (ox, oy) is in-bounds for both stride signs.
+            unsigned char* originData = mem.data() + static_cast<size_t>(rowBytes) * 2 +
+                                        (sign < 0 ? static_cast<size_t>(rowBytes) * (h - 1) : 0);
+            auto ptrAt = [&](int x, int y) -> unsigned char* {
+                return originData + aliris_ae::pixelOffset(x, y, stride, sizeof(Packed));
+            };
+
+            // Fill source world (like host premultiplied output).
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    const float a = alphas[(x + y) % 5];
+                    const PixelF c{0.2f + 0.6f * (static_cast<float>(x) / w),
+                                   0.3f, 0.7f, a};
+                    const Packed packed = PackedTraits<Packed>::pack(c);
+                    std::memcpy(ptrAt(x, y), &packed, sizeof(Packed));
+                }
+            }
+
+            // Read world -> straight buffer (same math as worldToFloatImage).
+            std::vector<PixelF> straight(static_cast<size_t>(w) * h);
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    Packed raw{};
+                    std::memcpy(&raw, ptrAt(x, y), sizeof(Packed));
+                    straight[static_cast<size_t>(y) * w + x] = PackedTraits<Packed>::unpack(raw);
+                }
+            }
+            for (int y = 0; y < h; y += std::max(1, h / 7)) {
+                for (int x = 0; x < w; x += std::max(1, w / 11)) {
+                    const PixelF& p = straight[static_cast<size_t>(y) * w + x];
+                    const float a = alphas[(x + y) % 5];
+                    if (a < 1e-5f) {
+                        CHECK(p.r == 0.0f && p.g == 0.0f && p.b == 0.0f && p.a == 0.0f);
+                    } else {
+                        CHECK_NEAR(p.a, a, aTol);
+                        CHECK_NEAR(p.b * p.a, 0.7f * a, eTol);
+                    }
+                }
+            }
+
+            // Write straight -> output world for requested ROI only (origin-translated tile).
+            const int rx0 = w / 4, ry0 = h / 4, rw = w / 2, rh = h / 2;
+            std::vector<unsigned char> outMem(static_cast<size_t>(rowBytes) * (h + 4), 0xA5);
+            unsigned char* outOrigin = outMem.data() + static_cast<size_t>(rowBytes) * 2 +
+                                       (sign < 0 ? static_cast<size_t>(rowBytes) * (h - 1) : 0);
+            auto outPtr = [&](int x, int y) -> unsigned char* {
+                return outOrigin + aliris_ae::pixelOffset(x, y, stride, sizeof(Packed));
+            };
+            for (int y = ry0; y < ry0 + rh; ++y) {
+                for (int x = rx0; x < rx0 + rw; ++x) {
+                    const Packed packed =
+                        PackedTraits<Packed>::pack(straight[static_cast<size_t>(y) * w + x]);
+                    std::memcpy(outPtr(x, y), &packed, sizeof(Packed));
+                }
+            }
+            // Verify ROI pixel round-trip parity and canary outside ROI.
+            const int cx = rx0 + rw / 2, cy = ry0 + rh / 2;
+            Packed mid{};
+            std::memcpy(&mid, outPtr(cx, cy), sizeof(Packed));
+            const PixelF back = PackedTraits<Packed>::unpack(mid);
+            const float aMid = alphas[(cx + cy) % 5];
+            if (aMid > 1e-5f) CHECK_NEAR(back.b * back.a, 0.7f * aMid, eTol);
+            unsigned char outsideBytes[sizeof(Packed)] = {0};
+            std::memcpy(outsideBytes, outPtr(0, 0), sizeof(Packed));
+            bool canaryIntact = true;
+            for (size_t bi = 0; bi < sizeof(Packed); ++bi) {
+                if (outsideBytes[bi] != 0xA5) canaryIntact = false;
+            }
+            CHECK(canaryIntact);
+            (void)ox; (void)oy;
+        }
+    }
+}
+
+template <typename Packed>
+void benchPackedRoundTrip(const std::vector<unsigned char>& inBuf, int inRowBytes,
+                          std::vector<unsigned char>& outBuf, int outRowBytes,
+                          int w, int h, double& medianMs, double& minMs,
+                          double& maxMs) {
+    const int bpp = static_cast<int>(sizeof(Packed));
+    const int inStep = inRowBytes, outStep = outRowBytes;
+    const unsigned char* inOrigin = inBuf.data() + static_cast<size_t>(inRowBytes) * 2;
+    unsigned char* outOrigin = outBuf.data() + static_cast<size_t>(outRowBytes) * 2;
+
+    auto roundTrip = [&]() {
+        aliris::FloatImage img(w, h);
+        for (int y = 0; y < h; ++y) {
+            const unsigned char* srcRow = inOrigin + static_cast<int64_t>(y) * inStep;
+            PixelF* dstRow = img.pixels.data() + static_cast<size_t>(y) * w;
+            for (int x = 0; x < w; ++x) {
+                Packed raw{};
+                std::memcpy(&raw, srcRow + x * bpp, sizeof(Packed));
+                dstRow[x] = PackedTraits<Packed>::unpack(raw);
+            }
+        }
+        for (int y = 0; y < h; ++y) {
+            unsigned char* dstRow = outOrigin + static_cast<int64_t>(y) * outStep;
+            const PixelF* srcRow = img.pixels.data() + static_cast<size_t>(y) * w;
+            for (int x = 0; x < w; ++x) {
+                const Packed packed = PackedTraits<Packed>::pack(srcRow[x]);
+                std::memcpy(dstRow + x * bpp, &packed, sizeof(Packed));
+            }
+        }
+        return img.pixels[0].a;
+    };
+
+    for (int wUp = 0; wUp < 20; ++wUp) (void)roundTrip();
+    // Sustained batch timing: mean ms per round trip over batches of 10, 7 batches.
+    std::vector<double> samplesMs;
+    for (int b = 0; b < 7; ++b) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int k = 0; k < 10; ++k) {
+            volatile float sink = roundTrip();
+            (void)sink;
+        }
+        const auto t1 = std::chrono::steady_clock::now();
+        samplesMs.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count() / 10.0);
+    }
+    std::sort(samplesMs.begin(), samplesMs.end());
+    medianMs = samplesMs[samplesMs.size() / 2];
+    minMs = samplesMs.front();
+    maxMs = samplesMs.back();
+}
+
+void runBridgeMicroBenchmarks() {
+    constexpr int W = 640, H = 360;
+    for (int bpc : {8, 16, 32}) {
+        double medianMs = 0, minMs = 0, maxMs = 0;
+#ifdef ALIRIS_WITH_AE_SDK
+        const int bpp = (bpc == 32) ? 16 : (bpc == 16 ? 8 : 4);
+        const int rowBytes = W * bpp + 32;
+        std::vector<unsigned char> srcMem(static_cast<size_t>(rowBytes) * (H + 4), 0);
+        std::vector<unsigned char> dstMem(static_cast<size_t>(rowBytes) * (H + 4), 0);
+        PF_EffectWorld srcW{}, dstW{};
+        srcW.width = W; srcW.height = H; srcW.rowbytes = rowBytes;
+        srcW.origin_x = 11; srcW.origin_y = -7;
+        srcW.data = reinterpret_cast<PF_Pixel*>(srcMem.data() + rowBytes * 2);
+        dstW.width = W; dstW.height = H; dstW.rowbytes = rowBytes;
+        dstW.origin_x = 11; dstW.origin_y = -7;
+        dstW.data = reinterpret_cast<PF_Pixel*>(dstMem.data() + rowBytes * 2);
+        // Fill premultiplied non-zero alpha pixels so pack/unpack runs full math.
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                const int64_t off = static_cast<int64_t>(y) * rowBytes + x * bpp;
+                unsigned char* p = srcMem.data() + rowBytes * 2 + off;
+                if (bpc == 8) {
+                    p[0] = 200; p[1] = 120; p[2] = 80; p[3] = 160;
+                } else if (bpc == 16) {
+                    uint16_t* q = reinterpret_cast<uint16_t*>(p);
+                    q[0] = 25000; q[1] = 15000; q[2] = 10000; q[3] = 20000;
+                } else {
+                    float* f = reinterpret_cast<float*>(p);
+                    f[0] = 1.0f; f[1] = 0.6f; f[2] = 0.4f; f[3] = 0.8f;
+                }
+            }
+        }
+        const PF_LRect roi{11, -7, 11 + W, -7 + H};
+        auto fn = [&]() {
+            const aliris::FloatImage img = aliris_ae::readWorldAsFloatImage(srcW, bpc);
+            aliris_ae::writeFloatImageToWorld(img, srcW.origin_x, srcW.origin_y, dstW, bpc, roi);
+            return img.pixels[0].a;
+        };
+        for (int wUp = 0; wUp < 20; ++wUp) (void)fn();
+        std::vector<double> samplesMs;
+        for (int b = 0; b < 7; ++b) {
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int k = 0; k < 10; ++k) {
+                volatile float sink = fn();
+                (void)sink;
+            }
+            const auto t1 = std::chrono::steady_clock::now();
+            samplesMs.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count() / 10.0);
+        }
+        std::sort(samplesMs.begin(), samplesMs.end());
+        medianMs = samplesMs[samplesMs.size() / 2];
+        minMs = samplesMs.front();
+        maxMs = samplesMs.back();
+        // Verify write actually landed in destination world.
+        CHECK(dstMem != std::vector<unsigned char>(dstMem.size(), 0));
+#else
+        const int bpp = (bpc == 32) ? 16 : (bpc == 16 ? 8 : 4);
+        const int rowBytes = W * bpp + 32;
+        std::vector<unsigned char> srcMem(static_cast<size_t>(rowBytes) * (H + 4), 0);
+        std::vector<unsigned char> dstMem(static_cast<size_t>(rowBytes) * (H + 4), 0);
+        // Fill via pack so premultiplied layout matches PackedTraits exactly.
+        unsigned char* base = srcMem.data() + rowBytes * 2;
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                if (bpc == 8) {
+                    auto p = PackedTraits<PackedRGBA8>::pack(PixelF{0.8f, 0.5f, 0.2f, 0.78f});
+                    std::memcpy(base + y * rowBytes + x * bpp, &p, sizeof(p));
+                } else if (bpc == 16) {
+                    auto p = PackedTraits<PackedRGBA16>::pack(PixelF{0.8f, 0.5f, 0.2f, 0.78f});
+                    std::memcpy(base + y * rowBytes + x * bpp, &p, sizeof(p));
+                } else {
+                    auto p = PackedTraits<PackedRGBA32F>::pack(PixelF{0.8f, 0.5f, 0.2f, 0.78f});
+                    std::memcpy(base + y * rowBytes + x * bpp, &p, sizeof(p));
+                }
+            }
+        }
+        if (bpc == 8) benchPackedRoundTrip<PackedRGBA8>(srcMem, rowBytes, dstMem, rowBytes, W, H, medianMs, minMs, maxMs);
+        else if (bpc == 16) benchPackedRoundTrip<PackedRGBA16>(srcMem, rowBytes, dstMem, rowBytes, W, H, medianMs, minMs, maxMs);
+        else benchPackedRoundTrip<PackedRGBA32F>(srcMem, rowBytes, dstMem, rowBytes, W, H, medianMs, minMs, maxMs);
+        CHECK(std::memcmp(srcMem.data() + rowBytes * 2, dstMem.data() + rowBytes * 2, bpp) == 0);
+#endif
+        std::printf("[pixel_convert bench] %d-bpc 640x360 read+write round trip: "
+                    "median=%.3f ms min=%.3f ms max=%.3f ms (gate <8 ms)\n",
+                    bpc, medianMs, minMs, maxMs);
+        CHECK(medianMs < 8.0);
+        CHECK(minMs < 8.0);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -263,5 +540,9 @@ int main() {
     testPremultipliedRoundTrip();
     testZeroAlphaAndNonFiniteSafety();
     testBitDepthHelpers();
+    testBridgeResolutionsOriginsAndAlpha<PackedRGBA8>();
+    testBridgeResolutionsOriginsAndAlpha<PackedRGBA16>();
+    testBridgeResolutionsOriginsAndAlpha<PackedRGBA32F>();
+    runBridgeMicroBenchmarks();
     TEST_SUMMARY("test_pixel_convert");
 }

@@ -3,6 +3,8 @@
 
 #include "core/render_pipeline.h"
 
+#include "core/gather_warp.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -30,12 +32,6 @@ inline PixelF sanitizePixel(const PixelF& p) {
             detail::sanitizeChannel(p.b), alpha};
 }
 
-inline float smoothstep01(float edge0, float edge1, float x) {
-    if (!(edge1 > edge0)) return (x >= edge1) ? 1.0f : 0.0f;
-    const float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
-    return t * t * (3.0f - 2.0f * t);
-}
-
 inline bool fieldBufferValid(const ScalarField& f) {
     if (f.empty()) return false;
     const size_t expected = static_cast<size_t>(f.width) * static_cast<size_t>(f.height);
@@ -45,12 +41,6 @@ inline bool fieldBufferValid(const ScalarField& f) {
 inline float fieldAt(const ScalarField& f, int x, int y, float fallback = 0.0f) {
     if (!fieldBufferValid(f) || !f.inBounds(x, y)) return fallback;
     return finiteOr(f.at(x, y), fallback);
-}
-
-inline float fieldSample(const ScalarField& f, float x, float y, float fallback = 0.0f) {
-    // ScalarField::sampleBilinear casts floor(x) to int; non-finite coordinates would be UB.
-    if (!fieldBufferValid(f) || !std::isfinite(x) || !std::isfinite(y)) return fallback;
-    return finiteOr(f.sampleBilinear(x, y), fallback);
 }
 
 // ---------------------------------------------------------------------------
@@ -63,10 +53,8 @@ struct StatsScope {
 
     explicit StatsScope(RenderStats* s)
         : stats(s), start(std::chrono::steady_clock::now()) {
-        if (stats) {
-            stats->samplesUsed = 0;
-            stats->elapsedMs = 0.0;
-        }
+        // Reset every RenderStats member at entry, even on failure or early exit.
+        if (stats) *stats = RenderStats{};
     }
 
     ~StatsScope() {
@@ -76,6 +64,20 @@ struct StatsScope {
         }
     }
 };
+
+// Disjoint wall-time stage measurement using a monotonic clock; stages execute
+// sequentially so fields never overlap and sum to <= elapsedMs (residual = Mix/alloc).
+template <typename Fn>
+void runTimedStage(RenderStats* stats, double RenderStats::*field, Fn&& fn) {
+    if (!stats) {
+        fn();
+        return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    fn();
+    const auto t1 = std::chrono::steady_clock::now();
+    stats->*field += std::chrono::duration<double, std::milli>(t1 - t0).count();
+}
 
 // ---------------------------------------------------------------------------
 // Thread pool-free scanline / column parallelism (pure per-index writes).
@@ -146,13 +148,8 @@ ScalarField dilateMaxSeparable(const ScalarField& src, int radius, int numThread
 // Aperture sample preparation (Seat 2 samples + Seat 5 pupil energy)
 // ---------------------------------------------------------------------------
 
-struct PreparedTap {
-    Vec2 uv{0.0f, 0.0f};
-    float weight = 0.0f;  // Normalized so all tap weights (incl. chief ray) sum to 1.
-};
-
 struct PreparedSampleSet {
-    std::vector<PreparedTap> taps;
+    std::vector<PupilTap> taps;
     int apertureSampleCount = 0;
 };
 
@@ -193,7 +190,7 @@ PreparedSampleSet prepareSampleSet(int sampleCount,
     }
 
     if (n == 0 || !(sumW > 1e-8)) {
-        out.taps.push_back({{0.0f, 0.0f}, 1.0f});
+        out.taps.push_back({{0.0f, 0.0f}, 1.0f, 0.0f});
         out.apertureSampleCount = 0;
         return out;
     }
@@ -202,150 +199,18 @@ PreparedSampleSet prepareSampleSet(int sampleCount,
     // so single-pixel point sources never leave a dark pinhole at their bokeh center.
     const double centerShare = 0.5 / (static_cast<double>(n) + 0.5);
     const double ringScale = (1.0 - centerShare) / sumW;
-    out.taps.push_back({{0.0f, 0.0f}, static_cast<float>(centerShare)});
+    out.taps.push_back({{0.0f, 0.0f}, static_cast<float>(centerShare), 0.0f});
     for (int i = 0; i < n; ++i) {
-        out.taps.push_back({uvs[static_cast<size_t>(i)],
-                            static_cast<float>(static_cast<double>(weights[static_cast<size_t>(i)]) * ringScale)});
+        const Vec2 uv = uvs[static_cast<size_t>(i)];
+        const float radius = std::min(1.0f, std::hypot(uv.x, uv.y));
+        out.taps.push_back({uv,
+                            static_cast<float>(static_cast<double>(weights[static_cast<size_t>(i)]) * ringScale),
+                            radius});
     }
     return out;
 }
 
 // ---------------------------------------------------------------------------
-// Aberration warp convention probe (Seat 3)
-// ---------------------------------------------------------------------------
-
-// AberrationWarp::offset is the pixel-space tap displacement. Probe once per frame with
-// neutral aberrations; if only an additive displacement comes back, apply the returned
-// radial/tangential stretch factors here so both conventions produce identical taps.
-bool probeWarpReturnsFullOffset(const IrisParams& params, const RenderContext& ctx) {
-    IrisParams neutral = params;
-    neutral.swirl = 0.0f;
-    neutral.coma = 0.0f;
-    neutral.astigmatism = 0.0f;
-    neutral.catEyeVignette = 0.0f;
-    neutral.deakinizer = 0.0f;
-    neutral.anamorphicRatio = 1.0f;
-    neutral.bokehCA = 0.0f;
-
-    const Vec2 probePos{static_cast<float>(ctx.width) * 0.5f,
-                        static_cast<float>(ctx.height) * 0.5f};
-    const AberrationWarp w =
-        computeAberrationWarp(probePos, {0.7f, 0.7f}, 20.0f, false, neutral, ctx);
-    const float mag =
-        std::fabs(finiteOr(w.offset.x, 0.0f)) + std::fabs(finiteOr(w.offset.y, 0.0f));
-    return mag > 1.0f;
-}
-
-// Local optical-axis field basis at a pixel: radial points outward from the optical
-// center, tangent is +90 deg. Swirl / astigmatism / cat-eye stretch along this frame.
-// Uses the exact same optical-center convention as aberrations.cpp / depth_focus.cpp /
-// breathing.cpp (normalized center in [-2, 3] mapped onto the [0, dim - 1] pixel grid)
-// so the stretch tensor applied in resolveTapOffset shares its axes with the coma and
-// cat-eye weights computed inside computeAberrationWarp, including off-frame centers.
-struct FieldBasis {
-    Vec2 radial{1.0f, 0.0f};
-    Vec2 tangent{0.0f, 1.0f};
-};
-
-inline FieldBasis computeFieldBasis(Vec2 pixelPos, const IrisParams& params, const RenderContext& ctx) {
-    const float extentX = static_cast<float>(std::max(0, ctx.width - 1));
-    const float extentY = static_cast<float>(std::max(0, ctx.height - 1));
-    const float cx = std::clamp(finiteOr(params.opticCenterX, 0.5f), -2.0f, 3.0f) * extentX;
-    const float cy = std::clamp(finiteOr(params.opticCenterY, 0.5f), -2.0f, 3.0f) * extentY;
-    const float dx = pixelPos.x - cx;
-    const float dy = pixelPos.y - cy;
-    const float dist = std::hypot(dx, dy);
-    FieldBasis basis;
-    if (dist > 1e-5f) {
-        basis.radial = {dx / dist, dy / dist};
-    }
-    basis.tangent = {-basis.radial.y, basis.radial.x};
-    return basis;
-}
-
-inline Vec2 resolveTapOffset(const AberrationWarp& warp, Vec2 uv, float radiusPx,
-                             bool fullOffset, const FieldBasis& basis) {
-    Vec2 off{finiteOr(warp.offset.x, 0.0f), finiteOr(warp.offset.y, 0.0f)};
-    if (fullOffset) return off;
-
-    const float sr = finiteOr(warp.scaleRadial, 1.0f);
-    const float st = finiteOr(warp.scaleTangential, 1.0f);
-    const float apR = (uv.x * basis.radial.x + uv.y * basis.radial.y) * sr;
-    const float apT = (uv.x * basis.tangent.x + uv.y * basis.tangent.y) * st;
-    off.x += (basis.radial.x * apR + basis.tangent.x * apT) * radiusPx;
-    off.y += (basis.radial.y * apR + basis.tangent.y * apT) * radiusPx;
-    return off;
-}
-
-inline Color3 fetchCAScales(float signedCoC, const IrisParams& params, bool useCA) {
-    if (!useCA) return {1.0f, 1.0f, 1.0f};
-    Color3 ca = computeBokehCAScales(signedCoC, params);
-    ca.r = std::clamp(finiteOr(ca.r, 1.0f), 0.05f, 20.0f);
-    ca.g = std::clamp(finiteOr(ca.g, 1.0f), 0.05f, 20.0f);
-    ca.b = std::clamp(finiteOr(ca.b, 1.0f), 0.05f, 20.0f);
-    return ca;
-}
-
-// Accumulator for premultiplied, highlight-boosted color.
-struct LayerAccum {
-    double r = 0.0;
-    double g = 0.0;
-    double b = 0.0;
-    double a = 0.0;
-    double w = 0.0;
-
-    inline void add(double weight, const PixelF& px) {
-        const double pa = static_cast<double>(std::clamp(finiteOr(px.a, 1.0f), 0.0f, 1.0f));
-        const double wa = weight * pa;
-        r += wa * static_cast<double>(std::max(0.0f, finiteOr(px.r, 0.0f)));
-        g += wa * static_cast<double>(std::max(0.0f, finiteOr(px.g, 0.0f)));
-        b += wa * static_cast<double>(std::max(0.0f, finiteOr(px.b, 0.0f)));
-        a += wa;
-        w += weight;
-    }
-
-    inline void addRGB(double wR, double wG, double wB, double wAlpha,
-                       const PixelF& pxR, const PixelF& pxG, const PixelF& pxB) {
-        const double aR = static_cast<double>(std::clamp(finiteOr(pxR.a, 1.0f), 0.0f, 1.0f));
-        const double aG = static_cast<double>(std::clamp(finiteOr(pxG.a, 1.0f), 0.0f, 1.0f));
-        const double aB = static_cast<double>(std::clamp(finiteOr(pxB.a, 1.0f), 0.0f, 1.0f));
-        r += wR * aR * static_cast<double>(std::max(0.0f, finiteOr(pxR.r, 0.0f)));
-        g += wG * aG * static_cast<double>(std::max(0.0f, finiteOr(pxG.g, 0.0f)));
-        b += wB * aB * static_cast<double>(std::max(0.0f, finiteOr(pxB.b, 0.0f)));
-        a += wAlpha * aG;
-        w += wAlpha;
-    }
-
-    inline PixelF resolve(const PixelF& fallback) const {
-        if (!(w > 1e-9)) return fallback;
-        const float outA = static_cast<float>(std::clamp(a / w, 0.0, 1.0));
-        if (!(a > 1e-9)) return {0.0f, 0.0f, 0.0f, outA};
-        const double invA = 1.0 / a;
-        return {static_cast<float>(std::max(0.0, r * invA)),
-                static_cast<float>(std::max(0.0, g * invA)),
-                static_cast<float>(std::max(0.0, b * invA)),
-                outA};
-    }
-};
-
-// Straight-alpha Porter-Duff "over" with fractional foreground coverage.
-inline PixelF compositeOver(const PixelF& fg, float coverage, const PixelF& bg) {
-    const float cov = std::clamp(finiteOr(coverage, 0.0f), 0.0f, 1.0f);
-    if (cov <= 1e-5f) return bg;
-    if (cov >= 1.0f - 1e-5f && fg.a >= 1.0f - 1e-5f) return fg;
-
-    const double aF = static_cast<double>(cov) * static_cast<double>(fg.a);
-    const double aB = static_cast<double>(bg.a);
-    const double invF = 1.0 - aF;
-    const double outA = aF + aB * invF;
-    if (!(outA > 1e-9)) return {0.0f, 0.0f, 0.0f, 0.0f};
-    const double invOutA = 1.0 / outA;
-    return {static_cast<float>((fg.r * aF + bg.r * aB * invF) * invOutA),
-            static_cast<float>((fg.g * aF + bg.g * aB * invF) * invOutA),
-            static_cast<float>((fg.b * aF + bg.b * aB * invF) * invOutA),
-            static_cast<float>(std::clamp(outA, 0.0, 1.0))};
-}
-
 // ---------------------------------------------------------------------------
 // Diagnostic display modes
 // ---------------------------------------------------------------------------
@@ -395,6 +260,55 @@ FloatImage renderCoCView(const ScalarField& cocSigned, float blurRadiusPx, int w
     return out;
 }
 
+
+// ---------------------------------------------------------------------------
+// Public entry point
+// ---------------------------------------------------------------------------
+
+// Uniform dispatch eligibility of aperture taps and bounded optical settings.
+bool uniformSettingsAndTapsValid(const IrisParams& params,
+                                 const std::vector<PupilTap>& taps,
+                                 float uniformRadiusPx) {
+    if (taps.empty() || taps.size() > 4096u) return false;
+    if (!std::isfinite(uniformRadiusPx) || uniformRadiusPx < 0.5f || uniformRadiusPx > 1.0e5f) {
+        return false;
+    }
+    if (!(params.swirl == 0.0f) || !(params.coma == 0.0f) || !(params.astigmatism == 0.0f) ||
+        !(params.catEyeVignette == 0.0f) || !(params.bokehCA == 0.0f)) {
+        return false;
+    }
+    if (!std::isfinite(params.highlightGain) || params.highlightGain < 0.0f || params.highlightGain > 8.0f) {
+        return false;
+    }
+    if (!std::isfinite(params.anamorphicRatio) || params.anamorphicRatio < 0.1f ||
+        params.anamorphicRatio > 10.0f) {
+        return false;
+    }
+    if (!std::isfinite(params.opticCenterX) || !std::isfinite(params.opticCenterY)) return false;
+
+    for (const PupilTap& t : taps) {
+        if (!std::isfinite(t.uv.x) || !std::isfinite(t.uv.y)) return false;
+        if (std::hypot(t.uv.x, t.uv.y) > 2.0f) return false;
+        if (!std::isfinite(t.weight) || t.weight < 0.0f || t.weight > 1.0f) return false;
+    }
+    return true;
+}
+
+bool activeLensOptics(const IrisParams& params) {
+    return (std::isfinite(params.streakAmount) && params.streakAmount > 0.0f) ||
+           (std::isfinite(params.ghostAmount) && params.ghostAmount > 0.0f) ||
+           (std::isfinite(params.veilAmount) && params.veilAmount > 0.0f) ||
+           (std::isfinite(params.vignetteStops) && params.vignetteStops > 0.0f);
+}
+
+bool activeFilmFinish(const IrisParams& params) {
+    return (std::isfinite(params.halationAmount) && params.halationAmount > 0.0f) ||
+           (std::isfinite(params.grainAmount) && params.grainAmount > 0.0f) ||
+           (std::isfinite(params.rolloff) && params.rolloff > 0.0f) ||
+           (std::isfinite(params.blackPoint) && params.blackPoint != 0.0f) ||
+           (params.barsAspect != BarsAspect::Off);
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -424,6 +338,9 @@ FloatImage renderIrisFrame(const FloatImage& input,
     effectiveCtx.height = h;
     if (!(effectiveCtx.pixelAspect > 0.0f) || !std::isfinite(effectiveCtx.pixelAspect)) {
         effectiveCtx.pixelAspect = 1.0f;
+    }
+    if (!(effectiveCtx.downsampleAspect > 0.0f) || !std::isfinite(effectiveCtx.downsampleAspect)) {
+        effectiveCtx.downsampleAspect = 1.0f;
     }
     if (effectiveCtx.qualitySamples <= 0) {
         effectiveCtx.qualitySamples = samplesForQuality(params.quality);
@@ -469,43 +386,137 @@ FloatImage renderIrisFrame(const FloatImage& input,
                             std::fabs(finiteOr(params.arcsIntensity, 0.0f)) > 1e-6f ||
                             std::fabs(finiteOr(params.ringGlow, 0.0f)) > 1e-6f ||
                             std::fabs(finiteOr(params.bloomAmount, 0.0f)) > 1e-6f;
+    const bool needOptics = activeLensOptics(params);
+    const bool needFilm = activeFilmFinish(params);
 
-    // Fast path: zero blur radius and no whole-frame lens/breathing/finish effects.
-    if (noBlur && !needLensWarp && !needBreathing && !needFinish) {
+    // Fast path: zero blur radius and no whole-frame lens/breathing/finish/optics/film
+    // effect. Pupil profile alone cannot activate zero blur; active v2 post stages run.
+    if (noBlur && !needLensWarp && !needBreathing && !needFinish && !needOptics && !needFilm) {
         FloatImage out = input;
         for (PixelF& p : out.pixels) p = sanitizePixel(p);
         return out;
     }
 
-    // --- Stage 1: Depth & Circle of Confusion (Seat 1) ---
     DepthFocusOutput df;
-    if (noBlur) {
-        df.normalizedDepth = ScalarField(w, h, 0.5f);
-        df.cocSigned = ScalarField(w, h, 0.0f);
-        df.cocAbs = ScalarField(w, h, 0.0f);
-        df.fgSpreadWeight = ScalarField(w, h, 0.0f);
-    } else {
-        df = computeDepthAndCoC(input, external.depthLayer, params, effectiveCtx);
-    }
-
-    // Scan CoC extents to decide which layers are needed at all.
-    const float maxSearchRadius = static_cast<float>(std::max(w, h));
     float maxBgCoC = 0.0f;
     float maxFgCoC = 0.0f;
-    for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
-            const float s = fieldAt(df.cocSigned, x, y, 0.0f);
-            const float a = std::max(0.0f, fieldAt(df.cocAbs, x, y, std::fabs(s)));
-            const float bg = (s >= 0.0f) ? a : 0.0f;
-            const float fg = (s < 0.0f) ? a : 0.0f;
-            if (bg > maxBgCoC) maxBgCoC = bg;
-            if (fg > maxFgCoC) maxFgCoC = fg;
-        }
-    }
-    maxBgCoC = std::min(maxBgCoC, maxSearchRadius);
-    maxFgCoC = std::min(maxFgCoC, maxSearchRadius);
+    bool uniformCandidate = false;
+    float uniformCoCRadius = 0.0f;
+    bool useFgLayer = false;
+    ScalarField fgMaxRadius(w, h, 0.0f);
 
-    const bool useFgLayer = params.spreadForeground && (maxFgCoC >= 0.5f);
+    runTimedStage(outStats, &RenderStats::depthMs, [&]() {
+        // --- Stage 1: Depth & Circle of Confusion (Seat 1) ---
+        if (noBlur) {
+            df.normalizedDepth = ScalarField(w, h, 0.5f);
+            df.cocSigned = ScalarField(w, h, 0.0f);
+            df.cocAbs = ScalarField(w, h, 0.0f);
+            df.fgSpreadWeight = ScalarField(w, h, 0.0f);
+        } else {
+            df = computeDepthAndCoC(input, external.depthLayer, params, effectiveCtx);
+        }
+
+        // Scan CoC extents to decide which layers are needed and classify exact
+        // uniform positive-depth / opaque frames during the same pass.
+        const float maxSearchRadius = static_cast<float>(std::max(w, h));
+        const bool fieldsOk =
+            fieldBufferValid(df.cocSigned) && fieldBufferValid(df.cocAbs) &&
+            fieldBufferValid(df.normalizedDepth) &&
+            df.cocSigned.width == w && df.cocSigned.height == h &&
+            df.cocAbs.width == w && df.cocAbs.height == h &&
+            df.normalizedDepth.width == w && df.normalizedDepth.height == h;
+
+        const float dRef = fieldsOk ? df.normalizedDepth.at(0, 0) : 0.0f;
+        const float sRef = fieldsOk ? df.cocSigned.at(0, 0) : 0.0f;
+        const float aRef = fieldsOk ? df.cocAbs.at(0, 0) : 0.0f;
+
+        struct ScanAccum {
+            float maxBg = 0.0f;
+            float maxFg = 0.0f;
+            bool uniDepth = true;
+            bool uniCoC = true;
+            bool opaque = true;
+            bool saneRgb = true;
+        };
+        ScanAccum globalScan;
+        std::mutex scanMutex;
+
+        if (fieldsOk) {
+            parallelForChunks(h, numThreads, [&](int y0, int y1) {
+                ScanAccum local;
+                for (int y = y0; y < y1; ++y) {
+                    const size_t row = static_cast<size_t>(y) * static_cast<size_t>(w);
+                    for (int x = 0; x < w; ++x) {
+                        const size_t i = row + static_cast<size_t>(x);
+                        const float s = fieldAt(df.cocSigned, x, y, 0.0f);
+                        const float a = std::max(0.0f, fieldAt(df.cocAbs, x, y, std::fabs(s)));
+                        const float bg = (s >= 0.0f) ? a : 0.0f;
+                        const float fg = (s < 0.0f) ? a : 0.0f;
+                        if (bg > local.maxBg) local.maxBg = bg;
+                        if (fg > local.maxFg) local.maxFg = fg;
+
+                        if (local.uniDepth) {
+                            const float dv = df.normalizedDepth.data[i];
+                            local.uniDepth = (dv == dRef) && std::isfinite(dRef) && dRef > 0.0f;
+                        }
+                        if (local.uniCoC) {
+                            const float sv = df.cocSigned.data[i];
+                            const float av = df.cocAbs.data[i];
+                            local.uniCoC = (sv == sRef) && (av == aRef) &&
+                                           std::isfinite(sRef) && std::isfinite(aRef) &&
+                                           sRef >= 0.5f && aRef >= 0.5f && sRef == aRef;
+                        }
+                        if (local.opaque || local.saneRgb) {
+                            const PixelF& px = input.pixels[i];
+                            if (local.opaque) local.opaque = (px.a == 1.0f);
+                            if (local.saneRgb) {
+                                local.saneRgb =
+                                    std::isfinite(px.r) && px.r >= 0.0f && px.r <= 65504.0f &&
+                                    std::isfinite(px.g) && px.g >= 0.0f && px.g <= 65504.0f &&
+                                    std::isfinite(px.b) && px.b >= 0.0f && px.b <= 65504.0f;
+                            }
+                        }
+                    }
+                }
+                std::lock_guard<std::mutex> lk(scanMutex);
+                globalScan.maxBg = std::max(globalScan.maxBg, local.maxBg);
+                globalScan.maxFg = std::max(globalScan.maxFg, local.maxFg);
+                globalScan.uniDepth = globalScan.uniDepth && local.uniDepth;
+                globalScan.uniCoC = globalScan.uniCoC && local.uniCoC;
+                globalScan.opaque = globalScan.opaque && local.opaque;
+                globalScan.saneRgb = globalScan.saneRgb && local.saneRgb;
+            });
+        } else {
+            globalScan.maxBg = 0.0f;
+            globalScan.maxFg = 0.0f;
+            globalScan.uniDepth = globalScan.uniCoC = globalScan.opaque = globalScan.saneRgb = false;
+        }
+
+        maxBgCoC = std::min(globalScan.maxBg, maxSearchRadius);
+        maxFgCoC = std::min(globalScan.maxFg, maxSearchRadius);
+        useFgLayer = params.spreadForeground && (maxFgCoC >= 0.5f);
+        uniformCandidate = fieldsOk && globalScan.uniDepth && globalScan.uniCoC &&
+                           globalScan.opaque && globalScan.saneRgb && !useFgLayer &&
+                           (maxFgCoC < 0.5f) && (maxBgCoC >= 0.5f) && sRef >= 0.5f && aRef >= 0.5f;
+        uniformCoCRadius = aRef;
+
+        if (!noBlur && useFgLayer) {
+            ScalarField fgRadius(w, h, 0.0f);
+            parallelForChunks(h, numThreads, [&](int y0, int y1) {
+                for (int y = y0; y < y1; ++y) {
+                    for (int x = 0; x < w; ++x) {
+                        const float s = fieldAt(df.cocSigned, x, y, 0.0f);
+                        const float a = std::max(0.0f, fieldAt(df.cocAbs, x, y, std::fabs(s)));
+                        fgRadius.at(x, y) = (s < 0.0f) ? a : 0.0f;
+                    }
+                }
+            });
+            const int dilateR = std::min(static_cast<int>(std::ceil(maxFgCoC)),
+                                         static_cast<int>(maxSearchRadius));
+            fgMaxRadius = dilateMaxSeparable(fgRadius, dilateR, numThreads);
+        }
+    });
+
     const bool anyBlur = (maxBgCoC >= 0.5f) || (maxFgCoC >= 0.5f);
 
     FloatImage dofImage(w, h);
@@ -513,282 +524,69 @@ FloatImage renderIrisFrame(const FloatImage& input,
         dofImage = input;
     } else {
         // --- Stage 2: Aperture sample sets (Seat 2 + Seat 5 pupil energy) ---
-        const PreparedSampleSet bgSamples =
-            prepareSampleSet(sampleCount, params, external.apertureLayer, false);
-        const PreparedSampleSet fgSamples =
-            (useFgLayer || maxFgCoC >= 0.5f)
-                ? prepareSampleSet(sampleCount, params, external.apertureLayer, true)
-                : bgSamples;
+        PreparedSampleSet bgSamples;
+        PreparedSampleSet fgSamples;
+        runTimedStage(outStats, &RenderStats::pupilMs, [&]() {
+            bgSamples = prepareSampleSet(sampleCount, params, external.apertureLayer, false);
+            fgSamples = (useFgLayer || maxFgCoC >= 0.5f)
+                            ? prepareSampleSet(sampleCount, params, external.apertureLayer, true)
+                            : bgSamples;
+        });
         if (outStats) {
             outStats->samplesUsed = bgSamples.apertureSampleCount;
         }
 
-        const bool warpFullOffset = probeWarpReturnsFullOffset(params, effectiveCtx);
-        const bool useCA = std::fabs(finiteOr(params.bokehCA, 0.0f)) > 1e-4f;
-
-        // Foreground radius field + separable max dilation -> exact FG search radius per pixel.
-        ScalarField fgMaxRadius(w, h, 0.0f);
-        if (useFgLayer) {
-            ScalarField fgRadius(w, h, 0.0f);
-            for (int y = 0; y < h; ++y) {
-                for (int x = 0; x < w; ++x) {
-                    const float s = fieldAt(df.cocSigned, x, y, 0.0f);
-                    const float a = std::max(0.0f, fieldAt(df.cocAbs, x, y, std::fabs(s)));
-                    fgRadius.at(x, y) = (s < 0.0f) ? a : 0.0f;
+        // --- Stage 3: Uniform dispatch (B) or variable-depth gather (A) ---
+        runTimedStage(outStats, &RenderStats::gatherMs, [&]() {
+            bool dispatchedUniform = false;
+            if (uniformCandidate && !noBlur &&
+                uniformSettingsAndTapsValid(params, bgSamples.taps, uniformCoCRadius)) {
+                FloatImage uniformOut(w, h);
+                gatherUniformOpaque(input, uniformOut, bgSamples.taps, uniformCoCRadius,
+                                    params, numThreads);
+                if (uniformOut.width == w && uniformOut.height == h &&
+                    uniformOut.pixels.size() == static_cast<size_t>(w) * static_cast<size_t>(h)) {
+                    dofImage = std::move(uniformOut);
+                    dispatchedUniform = true;
+                    if (outStats) outStats->usedUniformGather = true;
                 }
             }
-            const int dilateR = std::min(static_cast<int>(std::ceil(maxFgCoC)),
-                                         static_cast<int>(maxSearchRadius));
-            fgMaxRadius = dilateMaxSeparable(fgRadius, dilateR, numThreads);
-        }
 
-        // --- Stage 3: Two-layer depth-aware gather DoF (parallel per scanline) ---
-        parallelForChunks(h, numThreads, [&](int y0, int y1) {
-            for (int y = y0; y < y1; ++y) {
-                const float py = static_cast<float>(y);
-                for (int x = 0; x < w; ++x) {
-                    const float px = static_cast<float>(x);
-                    const Vec2 pixelPos{px, py};
-                    const PixelF srcPx = sanitizePixel(input.at(x, y));
-
-                    const float localSigned = fieldAt(df.cocSigned, x, y, 0.0f);
-                    const float localAbs =
-                        std::max(0.0f, fieldAt(df.cocAbs, x, y, std::fabs(localSigned)));
-                    const float localBgCoC = (localSigned >= 0.0f) ? localAbs : 0.0f;
-                    const float localFgCoC = (localSigned < 0.0f) ? localAbs : 0.0f;
-                    const float nearbyFg =
-                        useFgLayer ? std::min(fgMaxRadius.at(x, y), maxSearchRadius) : 0.0f;
-                    const float zP = fieldAt(df.normalizedDepth, x, y, 0.5f);
-
-                    // Early-out: razor-sharp in-focus pixel with no foreground spread nearby.
-                    if (localAbs < 0.5f && nearbyFg < 0.5f) {
-                        dofImage.at(x, y) = srcPx;
-                        continue;
-                    }
-
-                    const FieldBasis fieldBasis = computeFieldBasis(pixelPos, params, effectiveCtx);
-
-                    // ---- Foreground layer gather ----
-                    PixelF fgColor{0.0f, 0.0f, 0.0f, 0.0f};
-                    float fgCoverage = 0.0f;
-                    if (useFgLayer && nearbyFg >= 0.5f) {
-                        LayerAccum fgAccum;
-                        double hitGeomW = 0.0;
-                        double totalGeomW = 0.0;
-
-                        for (const PreparedTap& tap : fgSamples.taps) {
-                            const AberrationWarp warp = computeAberrationWarp(
-                                pixelPos, tap.uv, nearbyFg, true, params, effectiveCtx);
-                            const Vec2 off = resolveTapOffset(warp, tap.uv, nearbyFg,
-                                                              warpFullOffset, fieldBasis);
-                            const float wMult =
-                                std::max(0.0f, finiteOr(warp.weightMultiplier, 1.0f));
-                            const float geomW = tap.weight * wMult;
-                            totalGeomW += static_cast<double>(geomW);
-                            if (!(geomW > 0.0f)) continue;
-
-                            const float dist = std::sqrt(off.x * off.x + off.y * off.y);
-                            const float qx = px - off.x;
-                            const float qy = py - off.y;
-
-                            const float srcSigned = fieldSample(df.cocSigned, qx, qy, 0.0f);
-                            if (!(srcSigned < -0.25f)) continue;  // Not a foreground source.
-                            const float srcFgCoC =
-                                std::max(0.0f, fieldSample(df.cocAbs, qx, qy, -srcSigned));
-                            if (srcFgCoC < 0.25f) continue;
-
-                            float spreadW = fieldSample(df.fgSpreadWeight, qx, qy, 1.0f);
-                            if (!(spreadW > 0.0f)) continue;
-                            spreadW = std::clamp(spreadW, 0.0f, 1.0f);
-
-                            const float edgeSoft = std::max(1.0f, 0.12f * srcFgCoC);
-                            auto coverageAt = [&](float scale) {
-                                const float d = dist * scale;
-                                const float t =
-                                    std::clamp((srcFgCoC - d) / edgeSoft + 0.5f, 0.0f, 1.0f);
-                                return t * t * (3.0f - 2.0f * t) * spreadW;
-                            };
-
-                            const Color3 ca = fetchCAScales(srcSigned, params, useCA);
-                            const float covG = coverageAt(ca.g);
-                            const float covR = useCA ? coverageAt(ca.r) : covG;
-                            const float covB = useCA ? coverageAt(ca.b) : covG;
-                            if (!(covR > 0.0f || covG > 0.0f || covB > 0.0f)) continue;
-
-                            const PixelF sampleG = detail::sampleBilinearPremul(input, px - off.x * ca.g,
-                                                                        py - off.y * ca.g);
-                            const float boost = std::max(
-                                0.0f, finiteOr(computeHighlightBoost(sampleG, params), 1.0f));
-                            const double baseW = static_cast<double>(geomW) * static_cast<double>(boost);
-
-                            hitGeomW += static_cast<double>(geomW) * static_cast<double>(covG);
-                            if (useCA) {
-                                const PixelF sampleR =
-                                    detail::sampleBilinearPremul(input, px - off.x * ca.r, py - off.y * ca.r);
-                                const PixelF sampleB =
-                                    detail::sampleBilinearPremul(input, px - off.x * ca.b, py - off.y * ca.b);
-                                fgAccum.addRGB(baseW * covR, baseW * covG, baseW * covB,
-                                               baseW * covG, sampleR, sampleG, sampleB);
-                            } else {
-                                fgAccum.add(baseW * covG, sampleG);
-                            }
-                        }
-
-                        if (totalGeomW > 1e-9 && hitGeomW > 1e-9) {
-                            fgCoverage = static_cast<float>(
-                                std::clamp(hitGeomW / totalGeomW, 0.0, 1.0));
-                            fgColor = fgAccum.resolve(srcPx);
-                        }
-                    }
-
-                    // Fully covered by blurry foreground: background is completely hidden.
-                    if (fgCoverage >= 0.999f && fgColor.a >= 0.999f) {
-                        dofImage.at(x, y) = fgColor;
-                        continue;
-                    }
-
-                    // ---- Background / Sharp layer gather ----
-                    const bool pixelIsForeground = localFgCoC >= 0.5f;
-                    const bool bgInpaintBehindFg = pixelIsForeground && useFgLayer;
-                    const bool fgBlurInPlace = pixelIsForeground && !useFgLayer;
-                    float bgGatherRadius = localBgCoC;
-                    if (bgInpaintBehindFg) {
-                        bgGatherRadius = std::max(localFgCoC, nearbyFg);
-                    } else if (fgBlurInPlace) {
-                        bgGatherRadius = localFgCoC;
-                    }
-
-                    PixelF bgColor = srcPx;
-                    if (bgGatherRadius >= 0.5f) {
-                        const PreparedSampleSet& tapSet = fgBlurInPlace ? fgSamples : bgSamples;
-                        const bool tapIsFg = fgBlurInPlace;
-                        LayerAccum bgAccum;
-
-                        for (const PreparedTap& tap : tapSet.taps) {
-                            const AberrationWarp warp = computeAberrationWarp(
-                                pixelPos, tap.uv, bgGatherRadius, tapIsFg, params, effectiveCtx);
-                            const Vec2 off = resolveTapOffset(warp, tap.uv, bgGatherRadius,
-                                                              warpFullOffset, fieldBasis);
-                            const float wMult =
-                                std::max(0.0f, finiteOr(warp.weightMultiplier, 1.0f));
-                            const float geomW = tap.weight * wMult;
-                            if (!(geomW > 0.0f)) continue;
-
-                            const float qx = px - off.x;
-                            const float qy = py - off.y;
-                            const float dist = std::sqrt(off.x * off.x + off.y * off.y);
-                            const bool isCenterTap = dist < 1e-4f;
-
-                            const float srcSigned = fieldSample(df.cocSigned, qx, qy, 0.0f);
-                            const float srcAbs =
-                                std::max(0.0f, fieldSample(df.cocAbs, qx, qy, std::fabs(srcSigned)));
-                            const float srcFgCoCQ = (srcSigned < 0.0f) ? srcAbs : 0.0f;
-
-                            // Depth occlusion: sharp/foreground occluders never leak into the
-                            // background layer, and blurry background never bleeds over a
-                            // sharper foreground surface across a depth discontinuity.
-                            float occW = 1.0f;
-                            if (bgInpaintBehindFg) {
-                                // Behind a blurry foreground: fill from non-foreground samples only.
-                                if (srcFgCoCQ >= 0.5f) occW = 0.0f;
-                            } else if (fgBlurInPlace) {
-                                // spreadForeground == false: blur foreground in place only.
-                                if (srcFgCoCQ < 0.25f && !isCenterTap) occW = 0.0f;
-                            } else if (!isCenterTap) {
-                                const float zQ = fieldSample(df.normalizedDepth, qx, qy, zP);
-                                const float dz = zQ - zP;
-                                const float absDz = std::fabs(dz);
-                                if (absDz > 0.02f) {
-                                    const float zMid = fieldSample(
-                                        df.normalizedDepth, px - 0.5f * off.x, py - 0.5f * off.y,
-                                        0.5f * (zP + zQ));
-                                    const float cliff = std::fabs(zMid - 0.5f * (zP + zQ));
-                                    const bool isCliff =
-                                        (cliff > 0.06f) || (absDz > 0.05f + 0.04f * dist);
-                                    if (isCliff) {
-                                        if (dz < 0.0f) {
-                                            occW = 0.0f;  // Nearer occluder: reject.
-                                        } else {
-                                            // Farther sample: visible only where p itself blurs.
-                                            occW = smoothstep01(0.5f, 2.5f, localBgCoC);
-                                        }
-                                    }
-                                }
-                            }
-                            if (!(occW > 0.0f)) continue;
-
-                            // Acceptance radius honors max(localCoC, sampleCoC) with a soft edge.
-                            const float srcBgCoCQ = (srcSigned > 0.0f) ? srcAbs : 0.0f;
-                            const float acceptRadius =
-                                (bgInpaintBehindFg || fgBlurInPlace)
-                                    ? bgGatherRadius
-                                    : std::max(localBgCoC, srcBgCoCQ);
-                            const float edgeSoft = std::max(1.0f, 0.10f * acceptRadius);
-                            const float covT =
-                                std::clamp((acceptRadius - dist) / edgeSoft + 0.5f, 0.0f, 1.0f);
-                            const float cov = covT * covT * (3.0f - 2.0f * covT);
-                            if (!(cov > 0.0f)) continue;
-
-                            const Color3 ca = fetchCAScales(srcSigned, params, useCA);
-                            const PixelF sampleG =
-                                detail::sampleBilinearPremul(input, px - off.x * ca.g, py - off.y * ca.g);
-                            const float boost = std::max(
-                                0.0f, finiteOr(computeHighlightBoost(sampleG, params), 1.0f));
-                            const double w = static_cast<double>(geomW) *
-                                             static_cast<double>(occW) *
-                                             static_cast<double>(cov) *
-                                             static_cast<double>(boost);
-
-                            if (useCA) {
-                                const PixelF sampleR =
-                                    detail::sampleBilinearPremul(input, px - off.x * ca.r, py - off.y * ca.r);
-                                const PixelF sampleB =
-                                    detail::sampleBilinearPremul(input, px - off.x * ca.b, py - off.y * ca.b);
-                                bgAccum.addRGB(w, w, w, w, sampleR, sampleG, sampleB);
-                            } else {
-                                bgAccum.add(w, sampleG);
-                            }
-                        }
-
-                        // Avoid compositing a translucent foreground over itself.
-                        if (bgInpaintBehindFg && bgAccum.w <= 1e-9 && fgCoverage > 0.0f) {
-                            dofImage.at(x, y) = fgColor;
-                            continue;
-                        }
-                        bgColor = bgAccum.resolve(srcPx);
-                    }
-
-                    dofImage.at(x, y) = (fgCoverage > 0.0f)
-                                            ? compositeOver(fgColor, fgCoverage, bgColor)
-                                            : bgColor;
-                }
+            if (!dispatchedUniform) {
+                detail::gather::renderVariableGather(
+                    input, df, bgSamples.taps, fgSamples.taps, params, useFgLayer,
+                    fgMaxRadius, dofImage, numThreads, false);
             }
         });
     }
 
-    // --- Stage 4: Post-DoF optical chain (Seats 3, 4, 5) ---
+    // --- Stage 4: Post-DoF optical chain (v1 warp -> breathing -> finish -> C -> D) ---
     FloatImage processed = std::move(dofImage);
-
-    if (needLensWarp) {
-        FloatImage warped = applyLensWarpAndLateralCA(processed, params, effectiveCtx);
-        if (warped.width == w && warped.height == h && !warped.empty()) {
-            processed = std::move(warped);
+    runTimedStage(outStats, &RenderStats::finishMs, [&]() {
+        if (needLensWarp) {
+            FloatImage warped = applyLensWarpAndLateralCA(processed, params, effectiveCtx);
+            if (warped.width == w && warped.height == h && !warped.empty()) {
+                processed = std::move(warped);
+            }
         }
-    }
 
-    if (needBreathing) {
-        FloatImage breathed = applyFocusBreathing(processed, params, effectiveCtx);
-        if (breathed.width == w && breathed.height == h && !breathed.empty()) {
-            processed = std::move(breathed);
+        if (needBreathing) {
+            FloatImage breathed = applyFocusBreathing(processed, params, effectiveCtx);
+            if (breathed.width == w && breathed.height == h && !breathed.empty()) {
+                processed = std::move(breathed);
+            }
         }
-    }
 
-    if (needFinish) {
-        FloatImage finished = applyBokehFinish(processed, df.cocAbs, params, effectiveCtx);
-        if (finished.width == w && finished.height == h && !finished.empty()) {
-            processed = std::move(finished);
+        if (needFinish) {
+            FloatImage finished = applyBokehFinish(processed, df.cocAbs, params, effectiveCtx);
+            if (finished.width == w && finished.height == h && !finished.empty()) {
+                processed = std::move(finished);
+            }
         }
-    }
+
+        applyLensOptics(processed, params, effectiveCtx);
+        applyFilmFinish(processed, params, effectiveCtx);
+    });
 
     // --- Stage 5: Mix % + output sanitization (finite, RGB >= 0, alpha in [0,1]) ---
     FloatImage output(w, h);

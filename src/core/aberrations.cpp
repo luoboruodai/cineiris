@@ -3,6 +3,8 @@
 
 #include "core/aberrations.h"
 
+#include "core/render_pipeline.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -272,7 +274,9 @@ FloatImage applyLensWarpAndLateralCA(const FloatImage& src,
 
     FloatImage dst(w, h);
 
-    for (int y = 0; y < h; ++y) {
+    const int numThreads = detail::resolveThreadCount(h);
+    detail::parallelForChunks(h, numThreads, [&](int y0, int y1) {
+      for (int y = y0; y < y1; ++y) {
         const float dy = static_cast<float>(y) - cy;
         for (int x = 0; x < w; ++x) {
             const float dx = static_cast<float>(x) - cx;
@@ -310,7 +314,8 @@ FloatImage applyLensWarpAndLateralCA(const FloatImage& src,
             const float bVal = src.sampleBilinear(gx + shiftX, gy + shiftY).b;
             dst.at(x, y) = {rVal, pG.g, bVal, pG.a};
         }
-    }
+      }
+    });
 
     return dst;
 }

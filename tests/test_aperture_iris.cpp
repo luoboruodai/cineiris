@@ -1290,6 +1290,77 @@ void testAllBladeCounts3To16() {
     }
 }
 
+void testPupilProfileShapedWeights() {
+    // Aperture sampling itself ignores pupilProfile; A combines baseW * evaluatePupilEnergy
+    // over squeezed uv, then normalizes and adds chief ray for both FG and BG signs.
+    const ApertureShape shapes[] = {ApertureShape::Round, ApertureShape::Polygon,
+                                    ApertureShape::Heart, ApertureShape::Star};
+    FloatImage map(32, 32, {0.0f, 0.0f, 0.0f, 1.0f});
+    for (int y = 4; y < 28; ++y)
+        for (int x = 6; x < 26; ++x) map.at(x, y) = {1.0f, 1.0f, 1.0f, 1.0f};
+
+    for (ApertureShape shape : shapes) {
+        for (float anamorphic : {1.0f, 2.2f, 0.6f}) {
+            for (bool useMap : {false, true}) {
+                if (useMap && shape != ApertureShape::Heart) continue;
+                for (bool fg : {false, true}) {
+                    IrisParams base;
+                    base.apertureShape = useMap ? ApertureShape::CustomMap : shape;
+                    base.blades = 6;
+                    base.anamorphicRatio = anamorphic;
+                    base.impression = 0.3f;
+                    base.rimIntensity = 0.5f;
+                    base.onionRings = 0.2f;
+                    const FloatImage* mapPtr = useMap ? &map : nullptr;
+
+                    const ApertureSampleSet raw =
+                        generateApertureSamples(72, base, mapPtr, fg);
+                    IrisParams pNative = base, pSoft = base, pRing = base;
+                    pNative.pupilProfile = PupilProfile::Native;
+                    pSoft.pupilProfile = PupilProfile::Soft;
+                    pRing.pupilProfile = PupilProfile::Ring;
+                    // Sample offsets are independent of profile selection.
+                    CHECK(raw.offsets.size() ==
+                          generateApertureSamples(72, pRing, mapPtr, fg).offsets.size());
+
+                    std::vector<double> wNat(72), wSoft(72), wRing(72);
+                    for (int i = 0; i < raw.count; ++i) {
+                        const Vec2 uv = raw.offsets[static_cast<size_t>(i)];
+                        const float r = std::sqrt(uv.x * uv.x + uv.y * uv.y);
+                        const float theta = std::atan2(uv.y, uv.x);
+                        const float baseW = raw.weights[static_cast<size_t>(i)];
+                        wNat[i] = baseW * evaluatePupilEnergy(r, theta, fg, pNative);
+                        wSoft[i] = baseW * evaluatePupilEnergy(r, theta, fg, pSoft);
+                        wRing[i] = baseW * evaluatePupilEnergy(r, theta, fg, pRing);
+
+                        const float pr = std::min(1.0f, std::hypot(uv.x, uv.y));
+                        const double fSoft = 1.0 - 0.85 * pr * pr;
+                        const double fRing = 0.15 + 1.85 * pr * pr * pr * pr;
+                        // Within 1e-4: r/theta reconstruction + exp rounding vs direct uv.
+                        CHECK_NEAR(wSoft[i], wNat[i] * fSoft, std::max(1.0, wNat[i]) * 1e-4);
+                        CHECK_NEAR(wRing[i], wNat[i] * fRing, std::max(1.0, wNat[i]) * 1e-4);
+                    }
+                    // Profiles must alter relative transmission (not a uniform scale) on
+                    // soft/ring shapes where samples span interior and outer pupil.
+                    double sNat = 0, sSoft = 0, sRing = 0;
+                    for (int i = 0; i < raw.count; ++i) {
+                        sNat += wNat[i]; sSoft += wSoft[i]; sRing += wRing[i];
+                    }
+                    CHECK(sSoft > 0 && sRing > 0);
+                    double maxRelSoft = 0.0, maxRelRing = 0.0;
+                    for (int i = 0; i < raw.count; ++i) {
+                        const double n0 = wNat[i] / sNat;
+                        maxRelSoft = std::max(maxRelSoft, std::fabs(wSoft[i] / sSoft / n0 - 1.0));
+                        maxRelRing = std::max(maxRelRing, std::fabs(wRing[i] / sRing / n0 - 1.0));
+                    }
+                    CHECK(maxRelSoft > 0.05);
+                    CHECK(maxRelRing > 0.05);
+                }
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1311,5 +1382,6 @@ int main() {
     testSampleCountSweepAndDeterminism();
     testPreviewBoundarySweep();
     testAllBladeCounts3To16();
+    testPupilProfileShapedWeights();
     return TEST_SUMMARY("aperture_iris");
 }

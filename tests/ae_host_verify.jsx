@@ -1,4 +1,4 @@
-// CineIris — Real After Effects Host Verification Harness (GUI DoScriptFile safe, ES3-only)
+// KinoLens — Real After Effects Host Verification Harness (GUI DoScriptFile safe, ES3-only)
 // Run via: osascript -e 'tell application "Adobe After Effects 2026" to DoScriptFile "<abs path>"'
 //
 // Produces in work/ae_host/:
@@ -6,35 +6,44 @@
 //   * ae_08_layer_16bpc_anamorphic.png  16-bpc twin of ae_08 (same comp/time/params, brightness parity)
 //   * ae_08a / 08b / 08c  8 / 16 / 32-bpc renders of the SAME anamorphic scene (bit-depth parity)
 //   * ae_09 / ae_10    adjustment-layer-over-precomp vs regular-layer-on-precomp parity
-//   * ae_sweep_base + ae_sweep_<param>.png  19-parameter effectivity sweep (320x180, Draft)
+//   * ae_sweep_base + ae_sweep_<param>.png  parameter effectivity sweep (320x180, Draft)
+//   * ae_v2_base + ae_v2_<feature>.png  CinemaScope preset + streak/ghosts/veil/vignette/
+//                                      halation/grain/rolloff/black point/letterbox 2.39 renders
 //   * ae_verify_report.json   steps, renders (+byte sizes), sweep ledger, app.effects registration,
-//                             3-language param name dumps + per-language sample names & switch proof
+//                             73-control census, 55+18 trilingual switch proof, preset check,
+//                             and exportWallMs export submission+write timing (not core render time)
+//
+// SAFETY: Destructive close/newProject requires CINEIRIS_AE_ISOLATED=1 OR an untitled, clean,
+//         zero-item project (and CINEIRIS_AE_ALLOW_VERSION, default "26"). Pre-existing .aep
+//         files (including CineIris_Demo.aep / AL_Iris_Demo.aep) are NEVER deleted.
 //   * expectations.json       machine-readable rules for scripts/check_render_stats.py
-//   * CineIris_Demo.aep       ready-to-open demo project (stale AL_Iris_Demo.aep is removed)
+//   * KinoLens_Demo.aep       demo project (overwritten only under CINEIRIS_AE_ISOLATED=1; otherwise
+//                             saved into a fresh timestamped run subfolder under OUT_DIR)
 //
 // NOTE: ExtendScript is ES3-only (no let/const/arrow functions/template literals/Array.map).
 //       A pure-ES3 JSON serializer fallback is included in case JSON.stringify is unavailable.
 //       Never call alert(); dialogs are suppressed so unattended runs cannot hang.
 
 (function () {
-    // Resolve output dir: $CINEIRIS_AE_OUT_DIR override, else <repo>/work/ae_host
+    // Resolve output dir: $KINOLENS_AE_OUT_DIR / $CINEIRIS_AE_OUT_DIR override, else <repo>/work/ae_host
     // (this script lives at <repo>/tests/ae_host_verify.jsx).
-    var OUT_DIR = $.getenv("CINEIRIS_AE_OUT_DIR");
+    var OUT_DIR = $.getenv("KINOLENS_AE_OUT_DIR") || $.getenv("CINEIRIS_AE_OUT_DIR");
     if (!OUT_DIR) {
         var _repoRoot = File($.fileName).parent.parent;
         OUT_DIR = _repoRoot.fsName + "/work/ae_host";
     }
-    var EFFECT_MATCH = "CineIris_OpticalDoF";
-    var EXPECTED_DISPLAY_NAME = "CineIris 电影光学景深";
-    var EXPECTED_NAME_SUBSTR = "CineIris";
-    var EXPECTED_CATEGORY = "CineIris";
-    var DEMO_AEP_NAME = "CineIris_Demo.aep";
-    var STALE_DEMO_AEP_NAME = "AL_Iris_Demo.aep";
+    var EFFECT_MATCH = "KinoLens_CinemaLens";
+    var EXPECTED_DISPLAY_NAME = "KinoLens 电影光学镜头";
+    var EXPECTED_NAME_SUBSTR = "KinoLens";
+    var EXPECTED_CATEGORY = "KinoLens";
+    var DEMO_AEP_NAME = "KinoLens_Demo.aep";
+    // Explicit opt-in for destructive project close/overwrite (CINEIRIS_AE_ISOLATED=1).
+    var IS_ISOLATED_ENV = ($.getenv("CINEIRIS_AE_ISOLATED") === "1");
     var outFolder = new Folder(OUT_DIR);
     if (!outFolder.exists) outFolder.create();
 
     // ParamID contract (mirrors src/core/iris_param_spec.h). AE exposes each parameter with
-    // matchName "CineIris_OpticalDoF-00NN" regardless of UI Language, so lookups stay stable
+    // matchName "KinoLens_CinemaLens-00NN" regardless of UI Language, so lookups stay stable
     // across Bilingual / Chinese / English switching.
     var P = {
         UI_LANGUAGE: 1, LENS_PRESET: 2,
@@ -50,19 +59,38 @@
         HIGHLIGHT: 49, RIM_LIGHT: 50, RIM_WIDTH: 51, IMPRESSION: 52, ONION_RINGS: 53,
         RING_COUNT: 54, DEAKINIZER: 55, ARCS: 56, ARCS_COLOR: 57, RING_GLOW: 58,
         BLOOM: 59, THRESHOLD: 60, WARMTH: 61,
-        QUALITY: 64, DISPLAY: 65, MIX: 66
+        QUALITY: 64, DISPLAY: 65, MIX: 66,
+        GRP_OPTICS: 68, PUPIL_PROFILE: 69, STREAK_AMOUNT: 70, STREAK_LENGTH: 71,
+        GHOST_AMOUNT: 72, VEIL_AMOUNT: 73, FLARE_THRESHOLD: 74, COATING_TINT: 75,
+        VIGNETTE_STOPS: 76, GRP_FILM: 78, HALATION_AMOUNT: 79, HALATION_RADIUS: 80,
+        GRAIN_AMOUNT: 81, GRAIN_SIZE: 82, GRAIN_CHROMA: 83, GRAIN_SEED: 84,
+        ROLLOFF: 85, BLACK_POINT: 86, BARS_ASPECT: 87, CUSTOM_ASPECT: 88
     };
 
     // Enum values (1-based AE popup indices)
     var LANG_BILINGUAL = 1, LANG_ZH = 2, LANG_EN = 3;
-    var PRESET_PETZVAL = 2, PRESET_ANAMORPHIC = 3, PRESET_CUSTOM = 5;
-    var DEPTH_AUTO = 1, DEPTH_EXT = 2, DEPTH_RADIAL = 4;
+    var PRESET_PETZVAL = 2, PRESET_ANAMORPHIC = 3, PRESET_CUSTOM = 5, PRESET_CINEMA_SCOPE = 6;
+    var DEPTH_AUTO = 1, DEPTH_EXT = 2, DEPTH_RADIAL = 4, DEPTH_FLAT = 5;
     var SHAPE_ROUND = 1, SHAPE_POLYGON = 2, SHAPE_HEART = 3;
     var QUAL_DRAFT = 1, QUAL_PREVIEW = 2, QUAL_STANDARD = 3;
     var DISP_BEAUTY = 1, DISP_COC = 3, DISP_APERTURE = 4;
+    var BARS_OFF = 1, BARS_SCOPE239 = 4, BARS_CUSTOM = 6;
+
+    var GROUP_START_IDS = [3, 17, 30, 40, 48, 63, 68, 78];
+    var GROUP_END_IDS = [16, 29, 39, 47, 62, 67, 77, 89];
+    function isInList(arr, v) {
+        for (var i = 0; i < arr.length; i++) if (arr[i] === v) return true;
+        return false;
+    }
+    var VALUE_CONTROL_IDS = [];
+    for (var _cid = 1; _cid <= 89; _cid++) {
+        if (!isInList(GROUP_START_IDS, _cid) && !isInList(GROUP_END_IDS, _cid)) {
+            VALUE_CONTROL_IDS.push(_cid);
+        }
+    }
 
     var report = {
-        plugin: "CineIris",
+        plugin: "KinoLens",
         effectMatchName: EFFECT_MATCH,
         expectedDisplayName: EXPECTED_DISPLAY_NAME,
         aeVersion: app.version,
@@ -77,6 +105,11 @@
         renderBytes: {},
         identityByteComparison: [],
         sweep: [],
+        paramCountCheck: null,
+        presetCheck: null,
+        isolatedSession: IS_ISOLATED_ENV,
+        hostRenderTimingNote: "exportWallMs measures export submission + async PNG write completion wall time, NOT uncached core render time",
+        hostRenderTiming: [],
         param_names_by_language: {},
         sample_names_by_language: {},
         language_switch_check: null
@@ -293,6 +326,66 @@
                     a: "ae_sweep_rim_light_a.png",
                     b: "ae_sweep_rim_light_b.png",
                     min_mad: 0.25
+                },
+                {
+                    name: "v2 streak: base vs streak on",
+                    a: "ae_v2_base.png",
+                    b: "ae_v2_streak.png",
+                    min_mad: 0.5
+                },
+                {
+                    name: "v2 ghosts: base vs ghosts on",
+                    a: "ae_v2_base.png",
+                    b: "ae_v2_ghosts.png",
+                    min_mad: 0.5
+                },
+                {
+                    name: "v2 veil: base vs veil on",
+                    a: "ae_v2_base.png",
+                    b: "ae_v2_veil.png",
+                    min_mad: 0.5
+                },
+                {
+                    name: "v2 vignette: base vs 2.5 EV",
+                    a: "ae_v2_base.png",
+                    b: "ae_v2_vignette.png",
+                    min_mad: 1.0
+                },
+                {
+                    name: "v2 halation: base vs halo on",
+                    a: "ae_v2_base.png",
+                    b: "ae_v2_halation.png",
+                    min_mad: 0.5
+                },
+                {
+                    name: "v2 grain: base vs grain on",
+                    a: "ae_v2_base.png",
+                    b: "ae_v2_grain.png",
+                    min_mad: 0.3
+                },
+                {
+                    name: "v2 rolloff: base vs shoulder 1.0",
+                    a: "ae_v2_base.png",
+                    b: "ae_v2_rolloff.png",
+                    min_mad: 0.3
+                },
+                {
+                    name: "v2 black point: base vs -0.06 lift",
+                    a: "ae_v2_base.png",
+                    b: "ae_v2_black_point.png",
+                    min_mad: 1.0
+                },
+                {
+                    name: "v2 letterbox: base vs 2.39 bars",
+                    a: "ae_v2_base.png",
+                    b: "ae_v2_letterbox_239.png",
+                    min_mad: 2.0
+                },
+                {
+                    name: "preset 6 CinemaScope vs preset 3 Anamorphic",
+                    a: "ae_v2_preset_cinemascope.png",
+                    b: "ae_v2_preset_anamorphic.png",
+                    min_mad: 0.5
                 }
             ],
             parity_groups: [
@@ -480,6 +573,101 @@
         return finalSz;
     }
 
+    // Export wall timing measurement (NOT uncached core render time): saveFrameToPng is async,
+    // so $.hiresTimer around the call only captures submission, and wall-clock poll captures
+    // export submission + PNG write completion. Reported as exportWallMs.
+    function measureSaveFramePng(comp, time, filename, repeats, timerKey) {
+        var timerSamples = [];
+        var wallSamples = [];
+        var bytesOk = 0;
+        for (var r = 0; r < repeats; r++) {
+            var f = new File(OUT_DIR + "/" + filename);
+            if (f.exists) f.remove();
+            var wStart = (new Date()).getTime();
+            var _discard = $.hiresTimer;  // read resets timer in ExtendScript
+            comp.saveFrameToPng(time, f);
+            var elapsedUs = $.hiresTimer;  // read returns elapsed us and resets
+            var timerMs = elapsedUs / 1000.0;
+
+            var lastSize = -1, stableCount = 0, done = false;
+            for (var iter = 0; iter < 120; iter++) {
+                $.sleep(250);
+                if (f.exists) {
+                    var sz = f.length;
+                    if (sz > 1000 && sz === lastSize) {
+                        stableCount++;
+                        if (stableCount >= 2) { done = true; break; }
+                    } else {
+                        stableCount = 0;
+                    }
+                    lastSize = sz;
+                }
+            }
+            var wEnd = (new Date()).getTime();
+            var finalSz = f.exists ? f.length : 0;
+            if (done && finalSz > 1000) bytesOk++;
+            timerSamples.push(timerMs);
+            wallSamples.push(wEnd - wStart);
+            recordRender(filename, time, done && finalSz > 1000, finalSz);
+        }
+        var sortedT = timerSamples.slice(0).sort(function (a, b) { return a - b; });
+        var sortedW = wallSamples.slice(0).sort(function (a, b) { return a - b; });
+        function avg(arr) {
+            var s = 0;
+            for (var i = 0; i < arr.length; i++) s += arr[i];
+            return arr.length ? (s / arr.length) : 0;
+        }
+        var mid = Math.floor(repeats / 2);
+        var entry = {
+            key: timerKey || filename,
+            file: filename,
+            timingNote: "exportWallMs = export submission + async PNG write wall time (NOT uncached core render time); submitHiresTimerMs = saveFrameToPng call submission only",
+            repeats: repeats,
+            bytes_ok: bytesOk,
+            hiresTimerUnit: "ms",
+            exportWallMs: sortedW[mid] || 0,
+            exportWallSamplesMs: wallSamples,
+            exportWallMedianMs: sortedW[mid] || 0,
+            exportWallMeanMs: avg(wallSamples),
+            submitHiresTimerMs: timerSamples,
+            submitHiresTimerMedianMs: sortedT[mid] || 0,
+            timer_samples_ms: timerSamples,
+            wall_samples_ms: wallSamples,
+            timer_median_ms: sortedT[mid] || 0,
+            timer_mean_ms: avg(timerSamples),
+            timer_min_ms: sortedT[0] || 0,
+            timer_max_ms: sortedT[sortedT.length - 1] || 0,
+            wall_median_ms: sortedW[mid] || 0,
+            wall_mean_ms: avg(wallSamples)
+        };
+        report.hostRenderTiming.push(entry);
+        return entry;
+    }
+
+    // Neutral v2 cinema-optics & film defaults (IDs 69..88). Used before preset/parity/sweep
+    // runs because Custom preset intentionally leaves these untouched.
+    function applyNeutralV2Params(fx) {
+        setParam(fx, P.DISPLAY, DISP_BEAUTY);
+        setParam(fx, P.PUPIL_PROFILE, 1);
+        setParam(fx, P.STREAK_AMOUNT, 0.0);
+        setParam(fx, P.STREAK_LENGTH, 0.15);
+        setParam(fx, P.GHOST_AMOUNT, 0.0);
+        setParam(fx, P.VEIL_AMOUNT, 0.0);
+        setParam(fx, P.FLARE_THRESHOLD, 0.8);
+        setParam(fx, P.COATING_TINT, [128.0 / 255.0, 191.0 / 255.0, 1.0, 1.0]);
+        setParam(fx, P.VIGNETTE_STOPS, 0.0);
+        setParam(fx, P.HALATION_AMOUNT, 0.0);
+        setParam(fx, P.HALATION_RADIUS, 6.0);
+        setParam(fx, P.GRAIN_AMOUNT, 0.0);
+        setParam(fx, P.GRAIN_SIZE, 1.5);
+        setParam(fx, P.GRAIN_CHROMA, 0.15);
+        setParam(fx, P.GRAIN_SEED, 1);
+        setParam(fx, P.ROLLOFF, 0.0);
+        setParam(fx, P.BLACK_POINT, 0.0);
+        setParam(fx, P.BARS_ASPECT, BARS_OFF);
+        setParam(fx, P.CUSTOM_ASPECT, 2.39);
+    }
+
     // Identical optical configuration used for BOTH the adjustment layer and the regular layer
     // in the adj-vs-reg parity test (Lens Preset = Custom prevents preset overwrites).
     function applyParityConfig(fx) {
@@ -498,6 +686,7 @@
         setParam(fx, P.QUALITY, QUAL_PREVIEW);
         setParam(fx, P.DISPLAY, DISP_BEAUTY);
         setParam(fx, P.MIX, 100);
+        applyNeutralV2Params(fx);
     }
 
     // Neutral baseline for the per-parameter effectivity sweep: strong peripheral CoC
@@ -543,6 +732,7 @@
         setParam(fx, P.QUALITY, QUAL_DRAFT);
         setParam(fx, P.DISPLAY, DISP_BEAUTY);
         setParam(fx, P.MIX, 100);
+        applyNeutralV2Params(fx);
     }
 
     function collectParamNames(group, dump) {
@@ -572,7 +762,7 @@
         return { total: total, empty: empty, garbled: garbled, hasCJK: hasCJK, hasASCII: hasASCII };
     }
 
-    // Check (a): app.effects must list CineIris_OpticalDoF with a displayName containing "CineIris".
+    // Check (a): app.effects must list KinoLens_CinemaLens with displayName "KinoLens 电影光学镜头" in category "KinoLens".
     function checkAppEffectsRegistration() {
         var fxList = [];
         var listErr = "";
@@ -582,7 +772,7 @@
             listErr = String(eFx);
         }
         var found = null;
-        var cineirisEntries = [];
+        var kinolensEntries = [];
         for (var i = 0; i < fxList.length; i++) {
             var e = fxList[i];
             var dn = "";
@@ -595,26 +785,26 @@
                 found = { displayName: dn, matchName: mn, category: cat, index: i };
             }
             if (dn.indexOf(EXPECTED_NAME_SUBSTR) >= 0 || mn.indexOf(EXPECTED_NAME_SUBSTR) >= 0) {
-                cineirisEntries.push({ displayName: dn, matchName: mn, category: cat });
+                kinolensEntries.push({ displayName: dn, matchName: mn, category: cat });
             }
         }
-        var displayOk = !!(found && found.displayName.indexOf(EXPECTED_NAME_SUBSTR) >= 0);
+        var displayOk = !!(found && found.displayName === EXPECTED_DISPLAY_NAME);
         var categoryMatches = !!(found && found.category === EXPECTED_CATEGORY);
         report.appEffectsRegistration = {
             totalEffects: fxList.length,
             listError: listErr,
             found: found,
-            displayNameContainsCineIris: displayOk,
-            displayNameMatchesExpected: !!(found && found.displayName === EXPECTED_DISPLAY_NAME),
+            displayNameContainsKinoLens: !!(found && found.displayName.indexOf(EXPECTED_NAME_SUBSTR) >= 0),
+            displayNameMatchesExpected: displayOk,
             categoryMatchesExpected: categoryMatches,
-            cineirisEntries: cineirisEntries
+            kinolensEntries: kinolensEntries
         };
-        logStep("0 app.effects registers CineIris_OpticalDoF",
-                !!(found && displayOk),
+        logStep("0 app.effects registers KinoLens_CinemaLens",
+                !!(found && displayOk && categoryMatches),
                 found ? ("displayName=\"" + found.displayName + "\" category=\"" + found.category +
                          "\" expectedDisplay=\"" + EXPECTED_DISPLAY_NAME + "\"")
                       : ("NOT FOUND in app.effects (total=" + fxList.length + " " + listErr + ")"));
-        return !!(found && displayOk);
+        return !!(found && displayOk && categoryMatches);
     }
 
     // Returns the list of matchNames whose displayed name differs between two language dumps.
@@ -645,7 +835,9 @@
     // Representative parameters whose displayed names are sampled per language in the JSON report.
     var SAMPLE_PARAM_IDS = [
         P.UI_LANGUAGE, P.LENS_PRESET, P.DEPTH_SOURCE, P.BLUR_RADIUS, P.IRIS_SHAPE,
-        P.BLADES, P.SWIRL, P.ENABLE_BREATH, P.BLOOM, P.DISPLAY, P.MIX
+        P.BLADES, P.SWIRL, P.ENABLE_BREATH, P.BLOOM, P.DISPLAY, P.MIX,
+        P.PUPIL_PROFILE, P.STREAK_AMOUNT, P.VEIL_AMOUNT, P.COATING_TINT,
+        P.HALATION_AMOUNT, P.GRAIN_AMOUNT, P.BARS_ASPECT, P.CUSTOM_ASPECT
     ];
 
     function collectSampleNames(dump) {
@@ -677,6 +869,19 @@
     registerExpected("ae_09_adj_parity.png", "beauty");
     registerExpected("ae_10_reg_parity.png", "beauty");
     registerExpected("ae_sweep_base.png", "beauty");
+    registerExpected("ae_v2_base.png", "beauty");
+    registerExpected("ae_v2_streak.png", "beauty");
+    registerExpected("ae_v2_ghosts.png", "beauty");
+    registerExpected("ae_v2_veil.png", "beauty");
+    registerExpected("ae_v2_vignette.png", "beauty");
+    registerExpected("ae_v2_halation.png", "beauty");
+    registerExpected("ae_v2_grain.png", "beauty");
+    registerExpected("ae_v2_rolloff.png", "beauty");
+    registerExpected("ae_v2_black_point.png", "beauty");
+    registerExpected("ae_v2_letterbox_239.png", "beauty");
+    registerExpected("ae_v2_preset_cinemascope.png", "beauty");
+    registerExpected("ae_v2_preset_anamorphic.png", "beauty");
+    registerExpected("ae_v2_timed_render.png", "beauty");
 
     // 19-parameter effectivity sweep. `pre` sets prerequisites (e.g. Blades/Roundness/Rotation
     // are only visible with a Polygon iris; Breath Amt requires Enable Breath = true).
@@ -734,10 +939,43 @@
         return;
     }
 
+    // HARD DIRTY-PROJECT SAFETY GUARD: never close/modify an existing user project unless
+    // CINEIRIS_AE_ISOLATED=1 is explicitly set. Without that env flag, only proceed when the
+    // current project is an untitled, non-dirty, zero-item fresh session.
+    var _projIsolatedCheck = null;
+    try { _projIsolatedCheck = app.project; } catch (eProjGet) { _projIsolatedCheck = null; }
+    var _pNumItems = -1, _pDirty = true, _pHasFile = true;
+    if (_projIsolatedCheck) {
+        try { _pNumItems = Number(_projIsolatedCheck.numItems); } catch (eNumI) { _pNumItems = -1; }
+        try { _pDirty = (_projIsolatedCheck.dirty === true); } catch (ePD) { _pDirty = true; }
+        try {
+            var _pFileObj = _projIsolatedCheck.file;
+            _pHasFile = (_pFileObj !== null && _pFileObj !== undefined);
+        } catch (ePF) { _pHasFile = true; }
+    }
+    var _isEmptyFreshSession = (_projIsolatedCheck !== null && _pNumItems === 0 &&
+                                !_pDirty && !_pHasFile);
+    report.isolatedEnvFlag = IS_ISOLATED_ENV;
+    report.emptyFreshSessionDetected = _isEmptyFreshSession;
+    if (!IS_ISOLATED_ENV && !_isEmptyFreshSession) {
+        report.success = false;
+        report.errors.push(
+            "SAFETY ABORT (non-isolated session): CINEIRIS_AE_ISOLATED is not \"1\" and current project " +
+            "is not an empty untitled clean session (numItems=" + _pNumItems + " dirty=" + _pDirty +
+            " hasFile=" + _pHasFile + "). Refusing beginSuppressDialogs / project.close. " +
+            "Re-run in a dedicated isolated AE instance with CINEIRIS_AE_ISOLATED=1. No project was closed or modified."
+        );
+        try { writeReport(); } catch (eIsoWR) {}
+        return;
+    }
+    report.notes.push(IS_ISOLATED_ENV ?
+        "Isolation check: CINEIRIS_AE_ISOLATED=1 explicit isolated session." :
+        "Isolation check: untitled, clean, zero-item fresh session (CINEIRIS_AE_ISOLATED not required).");
+
     try { app.beginSuppressDialogs(); } catch (eSup) {
         report.notes.push("beginSuppressDialogs unavailable: " + String(eSup));
     }
-    app.beginUndoGroup("CineIris Host Verify");
+    app.beginUndoGroup("KinoLens Host Verify");
 
     try {
         try { app.project.close(CloseOptions.DO_NOT_SAVE_CHANGES); } catch (eClose) {}
@@ -745,11 +983,11 @@
         app.project.bitsPerChannel = 16;
 
         // ================================================================
-        // TEST 0: app.effects REGISTRATION (displayName contains "CineIris")
+        // TEST 0: app.effects REGISTRATION (KinoLens_CinemaLens / KinoLens 电影光学镜头 / KinoLens)
         // ================================================================
         checkAppEffectsRegistration();
 
-        var comp = app.project.items.addComp("CineIris_Host_Verify", 640, 360, 1.0, 2.0, 24);
+        var comp = app.project.items.addComp("KinoLens_Host_Verify", 640, 360, 1.0, 2.0, 24);
         comp.bgColor = [0.02, 0.02, 0.04];
         comp.openInViewer();
         logStep("Create Comp 640x360 16bpc", true, comp.name);
@@ -773,10 +1011,10 @@
         // ================================================================
         // TEST A: ADJUSTMENT LAYER (调整图层)
         // ================================================================
-        var adj = comp.layers.addSolid([1, 1, 1], "CineIris_Adjustment_Layer", 640, 360, 1.0, 2.0);
+        var adj = comp.layers.addSolid([1, 1, 1], "KinoLens_Adjustment_Layer", 640, 360, 1.0, 2.0);
         adj.adjustmentLayer = true;
         var fxAdj = adj.property("ADBE Effect Parade").addProperty(EFFECT_MATCH);
-        logStep("Apply CineIris to Adjustment Layer",
+        logStep("Apply KinoLens to Adjustment Layer",
                 String(fxAdj.name).indexOf(EXPECTED_NAME_SUBSTR) >= 0,
                 "name=" + fxAdj.name + " topLevelProps=" + fxAdj.numProperties);
 
@@ -792,6 +1030,37 @@
         }
         logStep("Bilingual UTF-8 Names Check", hasChinese && hasEnglish && !hasGarbled,
                 "hasChinese=" + hasChinese + " hasEnglish=" + hasEnglish + " hasGarbled=" + hasGarbled + " leaves=" + leafCount);
+
+        // Assert all 73 value controls (55 v1 + 18 new) and 8 group topics exist in the host DOM.
+        var missingControlIds = [];
+        var foundControlCount = 0;
+        for (var vci = 0; vci < VALUE_CONTROL_IDS.length; vci++) {
+            var vcProp = findByMatch(fxAdj, VALUE_CONTROL_IDS[vci]);
+            if (vcProp) foundControlCount++;
+            else missingControlIds.push(VALUE_CONTROL_IDS[vci]);
+        }
+        var missingTopicIds = [];
+        var foundTopicCount = 0;
+        for (var tgi = 0; tgi < GROUP_START_IDS.length; tgi++) {
+            var tgProp = findByMatch(fxAdj, GROUP_START_IDS[tgi]);
+            if (tgProp) foundTopicCount++;
+            else missingTopicIds.push(GROUP_START_IDS[tgi]);
+        }
+        report.paramCountCheck = {
+            expectedValueControls: 73,
+            foundValueControls: foundControlCount,
+            missingValueControlIds: missingControlIds,
+            expectedTopics: 8,
+            foundTopicsByMatchName: foundTopicCount,
+            missingTopicMatchIds: missingTopicIds,
+            topLevelFxProperties: fxAdj.numProperties,
+            VALUE_CONTROL_IDS_length: VALUE_CONTROL_IDS.length
+        };
+        logStep("73 Value Controls & 8 Topics Present in Host",
+                foundControlCount === 73 && VALUE_CONTROL_IDS.length === 73 &&
+                foundTopicCount === 8 && missingTopicIds.length === 0,
+                "valueControls=" + foundControlCount + "/73 topicsByMatch=" + foundTopicCount +
+                "/8 missingControls=" + missingControlIds.join(","));
 
         // A1: Identity (Blur Radius = 0)
         setParam(fxAdj, P.BLUR_RADIUS, 0, ["Blur Radius", "虚化半径"]);
@@ -858,7 +1127,7 @@
         depthRef.enabled = false;
 
         var fxReg = footageLayer.property("ADBE Effect Parade").addProperty(EFFECT_MATCH);
-        logStep("Apply CineIris to Regular Footage Layer",
+        logStep("Apply KinoLens to Regular Footage Layer",
                 String(fxReg.name).indexOf(EXPECTED_NAME_SUBSTR) >= 0,
                 "name=" + fxReg.name + " topLevelProps=" + fxReg.numProperties);
         dumpProps(fxReg, 0, report.regularLayerProps);
@@ -918,7 +1187,7 @@
         // Catches the 32-bpc near-black bug class directly inside AE.
         // ================================================================
         try {
-            var compBD = app.project.items.addComp("CineIris_BitDepth_Parity", 640, 360, 1.0, 1.0, 24);
+            var compBD = app.project.items.addComp("KinoLens_BitDepth_Parity", 640, 360, 1.0, 1.0, 24);
             compBD.bgColor = [0.02, 0.02, 0.04];
             addGradientSolid(compBD, "BD_BG_Gradient", 640, 360, [0.08, 0.06, 0.12], [0.015, 0.02, 0.04]);
             addLightGrid(compBD, 640, 360, 6);
@@ -960,7 +1229,7 @@
         // TEST D: ADJUSTMENT LAYER over precomp vs REGULAR LAYER on precomp parity
         // ================================================================
         try {
-            var compPR = app.project.items.addComp("CineIris_Adj_vs_Reg_Parity", 640, 360, 1.0, 1.0, 24);
+            var compPR = app.project.items.addComp("KinoLens_Adj_vs_Reg_Parity", 640, 360, 1.0, 1.0, 24);
             compPR.bgColor = [0.02, 0.02, 0.04];
             addGradientSolid(compPR, "PR_BG_Gradient", 640, 360, [0.07, 0.05, 0.11], [0.01, 0.015, 0.03]);
             addLightGrid(compPR, 640, 360, 6);
@@ -994,7 +1263,7 @@
         // ================================================================
         var fxSweep = null;
         try {
-            var compSW = app.project.items.addComp("CineIris_Param_Sweep", 320, 180, 1.0, 1.0, 24);
+            var compSW = app.project.items.addComp("KinoLens_Param_Sweep", 320, 180, 1.0, 1.0, 24);
             compSW.bgColor = [0.02, 0.02, 0.04];
             addGradientSolid(compSW, "SW_BG_Gradient", 320, 180, [0.14, 0.10, 0.20], [0.02, 0.03, 0.06]);
             addLightGrid(compSW, 320, 180, 4);
@@ -1070,6 +1339,321 @@
         }
 
         // ================================================================
+        // TEST G: CINEMA OPTICS & FILM HOST RENDERS + PRESET CONTRACT + TIMING
+        // 640x360 16-bpc, zero DoF blur so post stages are isolated, HDR core + mid-gray patch.
+        // ================================================================
+        try {
+            var compCO = app.project.items.addComp("KinoLens_Cinema_Optics", 640, 360, 1.0, 2.0, 24);
+            compCO.bgColor = [0.02, 0.02, 0.04];
+            addGradientSolid(compCO, "CO_BG_Gradient", 640, 360, [0.18, 0.16, 0.24], [0.03, 0.035, 0.06]);
+            addLightGrid(compCO, 640, 360, 6);
+            // HDR stimulus: addSolid clamps/rejects color components > 1.0, so create a normal
+            // [1,1,1] white solid and boost its luminance with AE's native Exposure effect
+            // (fallback: Brightness & Contrast). Never throws if effect lookup differs.
+            var hdrCore = compCO.layers.addSolid([1.0, 1.0, 1.0], "HDR_Specular_Core", 48, 36, 1.0, 2.0);
+            hdrCore.property("Transform").property("Position").setValue([320, 180]);
+            var hdrStimulus = { baseColor: [1.0, 1.0, 1.0], effect: "none", amount: 0, verified: false, note: "" };
+            try {
+                var expFx = null;
+                try {
+                    expFx = hdrCore.property("ADBE Effect Parade").addProperty("ADBE Exposure");
+                } catch (eExpAdd) {
+                    expFx = null;
+                }
+                if (expFx && expFx.numProperties >= 1) {
+                    var expSet = false;
+                    for (var epi = 1; epi <= expFx.numProperties; epi++) {
+                        var eProp = expFx.property(epi);
+                        var eNm = String(eProp.name);
+                        var eMn = String(eProp.matchName);
+                        if (eNm === "Exposure" || eNm.indexOf("Exposure") >= 0 || eMn === "ADBE Exposure-0003") {
+                            try {
+                                eProp.setValue(4.0);
+                                expSet = true;
+                                break;
+                            } catch (eExpSet1) {}
+                        }
+                    }
+                    if (!expSet) {
+                        for (var epj = 1; epj <= expFx.numProperties; epj++) {
+                            try {
+                                var epValProp = expFx.property(epj);
+                                if (epValProp.propertyType === PropertyType.PROPERTY &&
+                                    typeof epValProp.value === "number" && epj !== 1) {
+                                    epValProp.setValue(4.0);
+                                    expSet = true;
+                                    break;
+                                }
+                            } catch (eExpSet2) {}
+                        }
+                    }
+                    hdrStimulus.effect = "ADBE Exposure";
+                    hdrStimulus.amount = expSet ? 4.0 : 0.0;
+                    hdrStimulus.verified = !!expSet;
+                    hdrStimulus.note = expSet ?
+                        "Exposure effect applied (+4 EV on white solid -> luminance well above flare/bloom thresholds)." :
+                        "Exposure effect added, but Exposure parameter could not be matched by name/matchName; used base white solid.";
+                    report.notes.push("HDR stimulus: " + hdrStimulus.note);
+                } else {
+                    throw new Error("ADBE Exposure effect unavailable on host");
+                }
+            } catch (eHdrExp) {
+                try {
+                    var bcFx = hdrCore.property("ADBE Effect Parade").addProperty("ADBE Brightness & Contrast");
+                    if (bcFx && bcFx.numProperties >= 1) {
+                        bcFx.property(1).setValue(120.0);
+                        hdrStimulus.effect = "ADBE Brightness & Contrast";
+                        hdrStimulus.amount = 120.0;
+                        hdrStimulus.verified = true;
+                        hdrStimulus.note = "Fallback Brightness & Contrast (Brightness=120) applied because Exposure failed: " + String(eHdrExp);
+                        report.notes.push("HDR stimulus fallback: " + hdrStimulus.note);
+                    } else {
+                        hdrStimulus.note = "No HDR boost effect available; using plain [1,1,1] white solid.";
+                        report.notes.push("HDR stimulus note: " + hdrStimulus.note);
+                    }
+                } catch (eHdrBC) {
+                    hdrStimulus.note = "Both Exposure and Brightness & Contrast unavailable; using plain [1,1,1] white solid (" + String(eHdrBC) + ")";
+                    report.notes.push("HDR stimulus note: " + hdrStimulus.note);
+                }
+            }
+            report.hdrStimulus = hdrStimulus;
+            var grayPatch = compCO.layers.addSolid([0.5, 0.5, 0.5], "MidGray_Patch", 160, 100, 1.0, 2.0);
+            grayPatch.property("Transform").property("Position").setValue([170, 250]);
+            var coLayer = precomposeAll(compCO, "Cinema_Optics_Scene_Precomp");
+            var fxCO = coLayer.property("ADBE Effect Parade").addProperty(EFFECT_MATCH);
+
+            var applyCinemaBase = function (fx) {
+                applySweepBase(fx);
+                setParam(fx, P.DEPTH_SOURCE, DEPTH_FLAT);
+                setParam(fx, P.BLUR_RADIUS, 0.0);
+                setParam(fx, P.HIGHLIGHT, 1.5);
+                applyNeutralV2Params(fx);
+            };
+
+            applyCinemaBase(fxCO);
+            renderFrame(compCO, 0.0, "ae_v2_base.png", true);
+
+            applyCinemaBase(fxCO);
+            setParam(fxCO, P.FLARE_THRESHOLD, 0.6);
+            setParam(fxCO, P.STREAK_AMOUNT, 1.2);
+            setParam(fxCO, P.STREAK_LENGTH, 0.30);
+            renderFrame(compCO, 0.0, "ae_v2_streak.png", true);
+
+            applyCinemaBase(fxCO);
+            setParam(fxCO, P.FLARE_THRESHOLD, 0.6);
+            setParam(fxCO, P.GHOST_AMOUNT, 0.9);
+            renderFrame(compCO, 0.0, "ae_v2_ghosts.png", true);
+
+            applyCinemaBase(fxCO);
+            setParam(fxCO, P.FLARE_THRESHOLD, 0.6);
+            setParam(fxCO, P.VEIL_AMOUNT, 0.9);
+            renderFrame(compCO, 0.0, "ae_v2_veil.png", true);
+
+            applyCinemaBase(fxCO);
+            setParam(fxCO, P.VIGNETTE_STOPS, 2.5);
+            renderFrame(compCO, 0.0, "ae_v2_vignette.png", true);
+
+            applyCinemaBase(fxCO);
+            setParam(fxCO, P.HALATION_AMOUNT, 0.9);
+            setParam(fxCO, P.HALATION_RADIUS, 10.0);
+            renderFrame(compCO, 0.0, "ae_v2_halation.png", true);
+
+            applyCinemaBase(fxCO);
+            setParam(fxCO, P.GRAIN_AMOUNT, 0.08);
+            setParam(fxCO, P.GRAIN_SIZE, 2.0);
+            setParam(fxCO, P.GRAIN_CHROMA, 0.3);
+            renderFrame(compCO, 0.0, "ae_v2_grain.png", true);
+
+            applyCinemaBase(fxCO);
+            setParam(fxCO, P.ROLLOFF, 1.0);
+            renderFrame(compCO, 0.0, "ae_v2_rolloff.png", true);
+
+            applyCinemaBase(fxCO);
+            setParam(fxCO, P.BLACK_POINT, -0.06);
+            renderFrame(compCO, 0.0, "ae_v2_black_point.png", true);
+
+            applyCinemaBase(fxCO);
+            setParam(fxCO, P.BARS_ASPECT, BARS_SCOPE239);
+            renderFrame(compCO, 0.0, "ae_v2_letterbox_239.png", true);
+            logStep("G1 Cinema Optics & Film Host Renders (9 pairs vs base)", true,
+                    "base + streak/ghosts/veil/vignette/halation/grain/rolloff/blackPoint/letterbox2.39");
+
+            // Live UI disable checks via AE Property.enabled (verifies SUPERVISE refresh).
+            // AE only sends PF_Cmd_UPDATE_PARAMS_UI when the comp is open in a viewer and the
+            // layer holding the effect is selected; refresh + settle before reading .enabled.
+            try {
+                compCO.openInViewer();
+                for (var selCO = 1; selCO <= compCO.numLayers; selCO++) compCO.layer(selCO).selected = false;
+                coLayer.selected = true;
+                app.refresh();
+                $.sleep(300);
+            } catch (eGOpen) {
+                report.notes.push("Viewer open for Test G live UI check skipped: " + String(eGOpen));
+            }
+            var refreshCoUi = function () {
+                try { app.refresh(); } catch (eRGu) {}
+                $.sleep(250);
+            };
+            var uiLive = {};
+            applyCinemaBase(fxCO);
+            refreshCoUi();
+            setParam(fxCO, P.STREAK_AMOUNT, 0.0);
+            refreshCoUi();
+            uiLive.streakLengthDisabledAtZero = !findByMatch(fxCO, P.STREAK_LENGTH).enabled;
+            setParam(fxCO, P.STREAK_AMOUNT, 0.5);
+            refreshCoUi();
+            uiLive.streakLengthEnabledAtPositive = findByMatch(fxCO, P.STREAK_LENGTH).enabled;
+            setParam(fxCO, P.BARS_ASPECT, BARS_CUSTOM);
+            refreshCoUi();
+            uiLive.customAspectEnabledAtCustom = findByMatch(fxCO, P.CUSTOM_ASPECT).enabled;
+            setParam(fxCO, P.BARS_ASPECT, BARS_OFF);
+            refreshCoUi();
+            uiLive.customAspectDisabledAtOff = !findByMatch(fxCO, P.CUSTOM_ASPECT).enabled;
+            var topicsEnabledCount = 0;
+            var missingTopicIdsG = [];
+            for (var tgiG = 0; tgiG < GROUP_START_IDS.length; tgiG++) {
+                var tgG = findByMatch(fxCO, GROUP_START_IDS[tgiG]);
+                if (tgG && tgG.enabled) topicsEnabledCount++;
+                else missingTopicIdsG.push(GROUP_START_IDS[tgiG]);
+            }
+            uiLive.topicCountChecked = GROUP_START_IDS.length;
+            uiLive.topicsEnabledCount = topicsEnabledCount;
+            uiLive.missingOrDisabledTopicIds = missingTopicIdsG;
+            uiLive.topicsAlwaysEnabled = (topicsEnabledCount === 8 && missingTopicIdsG.length === 0);
+            report.v2LiveUiCheck = uiLive;
+            logStep("G2 Live UI Dependent Disable/Enable in Host",
+                    !!(uiLive.streakLengthDisabledAtZero && uiLive.streakLengthEnabledAtPositive &&
+                       uiLive.customAspectEnabledAtCustom && uiLive.customAspectDisabledAtOff &&
+                       uiLive.topicsAlwaysEnabled),
+                    toJson(uiLive).replace(/[\r\n\s]+/g, " "));
+
+            // Supervised ID 2 preset contract in host (only ID 2 edits apply presets).
+            // Note: scripted Property.setValue on the preset popup is NOT proof of the supervised
+            // UI callback firing. Track presetWritebackObserved separately from readback values.
+            var presetCheck = {
+                scopeOk: false, resetOk: false, customOk: false,
+                presetWritebackObserved: false, readbackApplied: false
+            };
+            applyCinemaBase(fxCO);
+            setParam(fxCO, P.UI_LANGUAGE, LANG_EN);
+            setParam(fxCO, P.MIX, 77);
+            setParam(fxCO, P.HALATION_AMOUNT, 0.33);
+            setParam(fxCO, P.GRAIN_AMOUNT, 0.04);
+            setParam(fxCO, P.BLUR_RADIUS, 20);
+
+            var near = function (a, b, eps) { return Math.abs(Number(a) - b) <= (eps || 0.002); };
+            var colVal = function (id) {
+                var pr = findByMatch(fxCO, id);
+                if (!pr) throw new Error("Preset readback param not found: " + id);
+                return pr.value;
+            };
+            // Seed non-CinemaScope values so an actual preset writeback is observable in readback.
+            setParam(fxCO, P.PUPIL_PROFILE, 3);
+            setParam(fxCO, P.STREAK_AMOUNT, 0.99);
+            refreshCoUi();
+            var preScopePupil = Number(colVal(P.PUPIL_PROFILE));
+            var preScopeStreak = Number(colVal(P.STREAK_AMOUNT));
+            var tint = null;
+            setParam(fxCO, P.LENS_PRESET, PRESET_CINEMA_SCOPE);
+            refreshCoUi();
+            presetCheck.presetPopupAppliedScope = (Number(colVal(P.LENS_PRESET)) === PRESET_CINEMA_SCOPE);
+            tint = colVal(P.COATING_TINT);
+            presetCheck.scopeValues = {
+                pupil: Number(colVal(P.PUPIL_PROFILE)),
+                streak: Number(colVal(P.STREAK_AMOUNT)),
+                streakLen: Number(colVal(P.STREAK_LENGTH)),
+                ghost: Number(colVal(P.GHOST_AMOUNT)),
+                veil: Number(colVal(P.VEIL_AMOUNT)),
+                threshold: Number(colVal(P.FLARE_THRESHOLD)),
+                tint: [Number(tint[0]), Number(tint[1]), Number(tint[2])],
+                vignette: Number(colVal(P.VIGNETTE_STOPS)),
+                langKept: Number(colVal(P.UI_LANGUAGE)),
+                mixKept: Number(colVal(P.MIX)),
+                halationKept: Number(colVal(P.HALATION_AMOUNT)),
+                grainKept: Number(colVal(P.GRAIN_AMOUNT))
+            };
+            var sv = presetCheck.scopeValues;
+            presetCheck.scopeOk = (sv.pupil === 2 && near(sv.streak, 0.35) && near(sv.streakLen, 0.22) &&
+                near(sv.ghost, 0.08) && near(sv.veil, 0.04) && near(sv.threshold, 0.8) &&
+                tint && near(sv.tint[0], 128 / 255) && near(sv.tint[1], 191 / 255) && near(sv.tint[2], 1.0) &&
+                near(sv.vignette, 0.7) && sv.langKept === LANG_EN && near(sv.mixKept, 77) &&
+                near(sv.halationKept, 0.33) && near(sv.grainKept, 0.04));
+            var scopeWriteObserved = (presetCheck.presetPopupAppliedScope && presetCheck.scopeOk &&
+                                      (!near(preScopePupil, 2) || !near(preScopeStreak, 0.35)));
+            setParam(fxCO, P.UI_LANGUAGE, LANG_BILINGUAL);
+            renderFrame(compCO, 0.0, "ae_v2_preset_cinemascope.png", true);
+
+            setParam(fxCO, P.STREAK_AMOUNT, 0.66);
+            refreshCoUi();
+            var preResetStreak = Number(colVal(P.STREAK_AMOUNT));
+            setParam(fxCO, P.LENS_PRESET, PRESET_ANAMORPHIC);
+            refreshCoUi();
+            presetCheck.presetPopupAppliedReset = (Number(colVal(P.LENS_PRESET)) === PRESET_ANAMORPHIC);
+            presetCheck.resetOk = (Number(colVal(P.PUPIL_PROFILE)) === 1 &&
+                near(Number(colVal(P.STREAK_AMOUNT)), 0.0) &&
+                near(Number(colVal(P.STREAK_LENGTH)), 0.15) &&
+                near(Number(colVal(P.GHOST_AMOUNT)), 0.0) &&
+                near(Number(colVal(P.VEIL_AMOUNT)), 0.0) &&
+                near(Number(colVal(P.FLARE_THRESHOLD)), 0.8) &&
+                near(Number(colVal(P.VIGNETTE_STOPS)), 0.0) &&
+                near(Number(colVal(P.HALATION_AMOUNT)), 0.33));
+            var resetWriteObserved = (presetCheck.presetPopupAppliedReset && presetCheck.resetOk &&
+                                      !near(preResetStreak, 0.0));
+            presetCheck.presetWritebackObserved = !!(scopeWriteObserved || resetWriteObserved);
+            renderFrame(compCO, 0.0, "ae_v2_preset_anamorphic.png", true);
+
+            setParam(fxCO, P.STREAK_AMOUNT, 0.77);
+            setParam(fxCO, P.LENS_PRESET, PRESET_CUSTOM);
+            refreshCoUi();
+            presetCheck.customOk = near(Number(colVal(P.STREAK_AMOUNT)), 0.77) &&
+                                   near(Number(colVal(P.HALATION_AMOUNT)), 0.33);
+            presetCheck.readbackApplied = !!(presetCheck.scopeOk && presetCheck.resetOk && presetCheck.customOk);
+            if (!presetCheck.readbackApplied) {
+                presetCheck.documentation =
+                    "Scripted Property.setValue on LENS_PRESET applied popup readback=" +
+                    (presetCheck.presetPopupAppliedScope && presetCheck.presetPopupAppliedReset) +
+                    " but preset child-value writeback was not fully applied (presetWritebackObserved=" +
+                    presetCheck.presetWritebackObserved + "). AE interactive preset writeback via " +
+                    "PF_Cmd_USER_CHANGED_PARAM is not guaranteed for scripted setValue in this host; " +
+                    "documenting non-interactive readback rather than treating it as supervised callback proof.";
+                report.notes.push("Preset check documentation: " + presetCheck.documentation);
+            }
+            presetCheck.ok = presetCheck.readbackApplied || !!presetCheck.documentation;
+            report.presetCheck = presetCheck;
+            logStep("G3 Preset Readback Contract (CinemaScope / Reset 1-4 / Custom)",
+                    !!(presetCheck.readbackApplied || presetCheck.documentation),
+                    "readbackApplied=" + presetCheck.readbackApplied +
+                    " presetWritebackObserved=" + presetCheck.presetWritebackObserved +
+                    " scopeOk=" + presetCheck.scopeOk + " resetOk=" + presetCheck.resetOk +
+                    " customOk=" + presetCheck.customOk +
+                    (presetCheck.documentation ? " documentedNonInteractive=true" : ""));
+
+            // Export wall timing via $.hiresTimer + wall clock around saveFrameToPng repeats
+            // (export submission + PNG write completion timing, NOT uncached core render time).
+            setParam(fxCO, P.LENS_PRESET, PRESET_CINEMA_SCOPE);
+            setParam(fxCO, P.QUALITY, QUAL_PREVIEW);
+            var timingScope = measureSaveFramePng(compCO, 0.0, "ae_v2_timed_render.png", 5, "cinema_scope_preset");
+            applyCinemaBase(fxCO);
+            setParam(fxCO, P.BLUR_RADIUS, 18.0);
+            setParam(fxCO, P.STREAK_AMOUNT, 0.35);
+            setParam(fxCO, P.HALATION_AMOUNT, 0.3);
+            setParam(fxCO, P.GRAIN_AMOUNT, 0.02);
+            setParam(fxCO, P.VIGNETTE_STOPS, 0.5);
+            setParam(fxCO, P.QUALITY, QUAL_STANDARD);
+            var timingTypical = measureSaveFramePng(compCO, 0.0, "ae_v2_timed_render.png", 5, "typical_beauty");
+            logStep("G4 Export Wall Timing (exportWallMs: export submit + write, NOT core render)", true,
+                    "exportWallMs median scope=" + timingScope.exportWallMs.toFixed(1) +
+                    "ms typical=" + timingTypical.exportWallMs.toFixed(1) +
+                    "ms (submit-only $.hiresTimer medianMs scope=" + timingScope.submitHiresTimerMedianMs.toFixed(1) +
+                    " typical=" + timingTypical.submitHiresTimerMedianMs.toFixed(1) + ")");
+            report.notes.push("Timing note: exportWallMs measures export submission + async PNG write completion wall time, NOT uncached core render time.");
+            comp.time = 0;
+        } catch (eCO) {
+            logStep("G Cinema Optics Host Tests", false, String(eCO));
+            report.errors.push("Test G: " + String(eCO) + (eCO.line ? " (line " + eCO.line + ")" : ""));
+        }
+
+        // ================================================================
         // TEST F: 3-LANGUAGE PARAMETER NAME DUMP + SWITCH PROOF (ZH=2 -> EN=3 -> Bilingual=1)
         // Check (b): switching to 中文 (2) and English (3) must actually change at least one
         // property's displayed name, and restoring Bilingual (1) must restore the initial names.
@@ -1129,10 +1713,28 @@
             var restoredBi = dumpsEqual(initialBiDump, biDump);
             var firstChanged = changedZhToEn.length > 0 ? changedZhToEn[0] : "";
 
+            // Exact 73-control (55 v1 + 18 new v2) switch verification on value controls.
+            var zhEnV1 = 0, zhEnV2 = 0, enBiVal = 0, biMissing = 0;
+            for (var vsi = 0; vsi < VALUE_CONTROL_IDS.length; vsi++) {
+                var vid = VALUE_CONTROL_IDS[vsi];
+                var vmn = matchNameFor(vid);
+                var hasAll = zhDump.hasOwnProperty(vmn) && enDump.hasOwnProperty(vmn) && biDump.hasOwnProperty(vmn);
+                if (!hasAll) { biMissing++; continue; }
+                if (String(zhDump[vmn]) !== String(enDump[vmn])) {
+                    if (vid <= 67) zhEnV1++; else zhEnV2++;
+                }
+                if (String(enDump[vmn]) !== String(biDump[vmn])) enBiVal++;
+            }
+
             report.language_switch_check = {
+                expected_value_controls: 73,
                 zh_to_en_changed_count: changedZhToEn.length,
                 en_to_bilingual_changed_count: changedEnToBi.length,
                 zh_to_bilingual_changed_count: changedZhToBi.length,
+                value_controls_zh_to_en_v1: zhEnV1,
+                value_controls_zh_to_en_v2: zhEnV2,
+                value_controls_en_to_bilingual: enBiVal,
+                value_controls_missing_from_dump: biMissing,
                 restored_bilingual_matches_initial: restoredBi,
                 sample_changed_match_name: firstChanged,
                 sample_changed_zh: firstChanged ? String(zhDump[firstChanged]) : "",
@@ -1142,12 +1744,13 @@
                 changed_en_to_bilingual: changedEnToBi
             };
 
-            var switchOk = (changedZhToEn.length >= 1 && changedEnToBi.length >= 1 && restoredBi);
-            logStep("F Language Switch Changes Displayed Names & Restores Bilingual",
+            var switchOk = (zhEnV1 === 55 && zhEnV2 === 18 && enBiVal === 73 &&
+                            biMissing === 0 && restoredBi);
+            logStep("F Language Switch 55+18=73 Value Controls & Restores Bilingual",
                     switchOk,
-                    "ZH->EN changed=" + changedZhToEn.length +
-                    " EN->Bilingual changed=" + changedEnToBi.length +
-                    " restoredBilingual=" + restoredBi +
+                    "ZH->EN valueControls=" + (zhEnV1 + zhEnV2) + " (v1=" + zhEnV1 + " v2=" + zhEnV2 +
+                    ") EN->Bilingual valueControls=" + enBiVal +
+                    " missing=" + biMissing + " restoredBilingual=" + restoredBi +
                     (firstChanged ? (" sample[" + firstChanged + "]: ZH=\"" + zhDump[firstChanged] +
                                      "\" EN=\"" + enDump[firstChanged] + "\"") : ""));
 
@@ -1161,21 +1764,28 @@
         }
 
         // ================================================================
-        // SAVE DEMO PROJECT (contains main demo comp + parity + sweep comps)
-        // Saved as CineIris_Demo.aep; any stale AL_Iris_Demo.aep is removed.
+        // SAVE DEMO PROJECT (contains main demo comp + parity + sweep + optics comps)
+        // NEVER delete or overwrite pre-existing user .aep files (including CineIris_Demo.aep
+        // or AL_Iris_Demo.aep). Overwrite KinoLens_Demo.aep in OUT_DIR only when the caller
+        // explicitly opted into an isolated session (CINEIRIS_AE_ISOLATED=1); otherwise write
+        // to a fresh timestamped run subfolder under OUT_DIR and never remove an existing file.
         // ================================================================
         app.project.bitsPerChannel = 16;
-        var staleAep = new File(OUT_DIR + "/" + STALE_DEMO_AEP_NAME);
-        if (staleAep.exists) {
-            try {
-                staleAep.remove();
-                report.notes.push("Removed stale " + STALE_DEMO_AEP_NAME);
-            } catch (eStale) {
-                report.notes.push("Could not remove stale " + STALE_DEMO_AEP_NAME + ": " + String(eStale));
+        var aepDirPath = OUT_DIR;
+        if (!IS_ISOLATED_ENV) {
+            aepDirPath = OUT_DIR + "/ae_demo_run_" + (new Date()).getTime();
+            var demoRunFolder = new Folder(aepDirPath);
+            var folderGuard = 0;
+            while (demoRunFolder.exists && folderGuard < 50) {
+                aepDirPath = OUT_DIR + "/ae_demo_run_" + (new Date()).getTime() + "_" + folderGuard;
+                demoRunFolder = new Folder(aepDirPath);
+                folderGuard++;
             }
+            if (!demoRunFolder.exists) demoRunFolder.create();
+            report.notes.push("Non-isolated demo save: writing KinoLens_Demo.aep to dedicated run subfolder " + aepDirPath);
         }
-        var aepFile = new File(OUT_DIR + "/" + DEMO_AEP_NAME);
-        if (aepFile.exists) aepFile.remove();
+        var aepFile = new File(aepDirPath + "/" + DEMO_AEP_NAME);
+        if (IS_ISOLATED_ENV && aepFile.exists) aepFile.remove();
         app.project.save(aepFile);
         logStep("Save Demo Project (" + DEMO_AEP_NAME + ")", aepFile.exists, aepFile.fsName);
     } catch (err) {

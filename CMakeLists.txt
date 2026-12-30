@@ -9,7 +9,7 @@ if(CMAKE_HOST_APPLE)
     endif()
 endif()
 
-project(CineIris VERSION 1.0.0 LANGUAGES CXX)
+project(KinoLens VERSION 2.0.0 LANGUAGES CXX)
 
 # Default to an optimized Release build on single-config generators (Makefiles,
 # Ninja) when the caller did not pass -DCMAKE_BUILD_TYPE=... Explicit Debug /
@@ -28,55 +28,67 @@ find_package(Threads REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 # ============================================================================
-# CineIris (电影光学景深) bundle identity
-# These variables are substituted into src/ae/Info.plist.in via configure_file
-# (@ONLY) and mirrored onto the CineIris MODULE target properties below.
+# KinoLens (电影光学镜头) bundle identity
+# Repository and namespace stay luoboruodai/cineiris and aliris by contract.
 # ============================================================================
-set(CINEIRIS_BUNDLE_NAME  "CineIris")
-set(CINEIRIS_BUNDLE_ID    "com.luoboruodai.cineiris")
-set(CINEIRIS_DISPLAY_NAME "CineIris 电影光学景深")
+set(KINOLENS_BUNDLE_NAME  "KinoLens")
+set(KINOLENS_BUNDLE_ID    "com.luoboruodai.kinolens")
+set(KINOLENS_DISPLAY_NAME "KinoLens 电影光学镜头")
 
-set(MACOSX_BUNDLE_BUNDLE_NAME          "${CINEIRIS_BUNDLE_NAME}")
-set(MACOSX_BUNDLE_GUI_IDENTIFIER       "${CINEIRIS_BUNDLE_ID}")
-set(MACOSX_BUNDLE_EXECUTABLE_NAME      "${CINEIRIS_BUNDLE_NAME}")
-set(MACOSX_BUNDLE_DISPLAY_NAME         "${CINEIRIS_DISPLAY_NAME}")
+set(MACOSX_BUNDLE_BUNDLE_NAME          "${KINOLENS_BUNDLE_NAME}")
+set(MACOSX_BUNDLE_GUI_IDENTIFIER       "${KINOLENS_BUNDLE_ID}")
+set(MACOSX_BUNDLE_EXECUTABLE_NAME      "${KINOLENS_BUNDLE_NAME}")
+set(MACOSX_BUNDLE_DISPLAY_NAME         "${KINOLENS_DISPLAY_NAME}")
 set(MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
 set(MACOSX_BUNDLE_BUNDLE_VERSION       "${PROJECT_VERSION}")
-set(MACOSX_BUNDLE_INFO_STRING          "${CINEIRIS_DISPLAY_NAME} ${PROJECT_VERSION}")
-set(MACOSX_BUNDLE_COPYRIGHT            "CineIris Optical Lens Depth of Field for After Effects.")
+set(MACOSX_BUNDLE_INFO_STRING          "${KINOLENS_DISPLAY_NAME} ${PROJECT_VERSION}")
+set(MACOSX_BUNDLE_COPYRIGHT            "KinoLens Optical Lens Depth of Field for After Effects.")
 
 # ============================================================================
-# AE plugin build mode: -DCINEIRIS_BUILD_AE_PLUGIN=ON | OFF | AUTO (default)
-#   AUTO : build CineIris.plugin when the After Effects SDK is detected;
-#          otherwise skip it with a STATUS message so CI (e.g. GitHub Actions
-#          macos-14) still builds cineiris_core, cineiris_cli_render, and all
-#          CTest suites.
-#   ON   : require the After Effects SDK; fail configuration if it is missing.
-#   OFF  : never configure the AE plugin target (core + CLI + tests only).
-# Legacy -DALIRIS_BUILD_PLUGIN=OFF is still honored when this option is AUTO.
+# AE plugin build mode: -DKINOLENS_BUILD_AE_PLUGIN=ON | OFF | AUTO (default)
+#   CINEIRIS_BUILD_AE_PLUGIN is retained as a compatible alias. Explicit -D of
+#   either variable is honored; the legacy variable is mirrored to the result.
+#   Legacy -DALIRIS_BUILD_PLUGIN=OFF is still honored when mode resolves to AUTO.
 # ============================================================================
-set(CINEIRIS_BUILD_AE_PLUGIN "AUTO" CACHE STRING
-    "Build the native After Effects CineIris.plugin bundle (ON, OFF, or AUTO)")
+set(_kinolens_initial_ae_mode "AUTO")
+if(DEFINED KINOLENS_BUILD_AE_PLUGIN)
+    set(_kinolens_initial_ae_mode "${KINOLENS_BUILD_AE_PLUGIN}")
+elseif(DEFINED CINEIRIS_BUILD_AE_PLUGIN)
+    set(_kinolens_initial_ae_mode "${CINEIRIS_BUILD_AE_PLUGIN}")
+endif()
+
+set(KINOLENS_BUILD_AE_PLUGIN "${_kinolens_initial_ae_mode}" CACHE STRING
+    "Build the native After Effects KinoLens.plugin bundle (ON, OFF, or AUTO)")
+set_property(CACHE KINOLENS_BUILD_AE_PLUGIN PROPERTY STRINGS "AUTO" "ON" "OFF")
+set(CINEIRIS_BUILD_AE_PLUGIN "${_kinolens_initial_ae_mode}" CACHE STRING
+    "Alias for KINOLENS_BUILD_AE_PLUGIN (ON, OFF, or AUTO)" FORCE)
 set_property(CACHE CINEIRIS_BUILD_AE_PLUGIN PROPERTY STRINGS "AUTO" "ON" "OFF")
 
-string(TOUPPER "${CINEIRIS_BUILD_AE_PLUGIN}" _cineiris_ae_mode)
-if(NOT _cineiris_ae_mode MATCHES "^(AUTO|ON|OFF)$")
+string(TOUPPER "${KINOLENS_BUILD_AE_PLUGIN}" _kinolens_ae_mode)
+if(NOT _kinolens_ae_mode MATCHES "^(AUTO|ON|OFF)$")
     message(FATAL_ERROR
-        "Invalid CINEIRIS_BUILD_AE_PLUGIN='${CINEIRIS_BUILD_AE_PLUGIN}' (expected ON, OFF, or AUTO)")
+        "Invalid KINOLENS_BUILD_AE_PLUGIN='${KINOLENS_BUILD_AE_PLUGIN}' (expected ON, OFF, or AUTO)")
 endif()
-if(_cineiris_ae_mode STREQUAL "AUTO" AND DEFINED ALIRIS_BUILD_PLUGIN AND NOT ALIRIS_BUILD_PLUGIN)
-    message(STATUS "Legacy -DALIRIS_BUILD_PLUGIN=OFF detected; treating as CINEIRIS_BUILD_AE_PLUGIN=OFF")
-    set(_cineiris_ae_mode "OFF")
+set(KINOLENS_BUILD_AE_PLUGIN "${_kinolens_ae_mode}" CACHE STRING
+    "Build the native After Effects KinoLens.plugin bundle (ON, OFF, or AUTO)" FORCE)
+set(CINEIRIS_BUILD_AE_PLUGIN "${_kinolens_ae_mode}" CACHE STRING
+    "Alias for KINOLENS_BUILD_AE_PLUGIN (ON, OFF, or AUTO)" FORCE)
+
+if(_kinolens_ae_mode STREQUAL "AUTO" AND DEFINED ALIRIS_BUILD_PLUGIN AND NOT ALIRIS_BUILD_PLUGIN)
+    message(STATUS "Legacy -DALIRIS_BUILD_PLUGIN=OFF detected; treating as KINOLENS_BUILD_AE_PLUGIN=OFF")
+    set(_kinolens_ae_mode "OFF")
+    set(KINOLENS_BUILD_AE_PLUGIN "OFF" CACHE STRING
+        "Build the native After Effects KinoLens.plugin bundle (ON, OFF, or AUTO)" FORCE)
+    set(CINEIRIS_BUILD_AE_PLUGIN "OFF" CACHE STRING
+        "Alias for KINOLENS_BUILD_AE_PLUGIN (ON, OFF, or AUTO)" FORCE)
 endif()
 
 # ============================================================================
 # After Effects SDK auto-detection
 # Precedence: -DAE_SDK_ROOT=<path> > $ENV{AE_SDK_ROOT} > common local paths.
-# AE_SDK_ROOT may point at the SDK root (Headers/AE_Effect.h), the Examples
-# directory (Examples/Headers/AE_Effect.h), or the Headers directory itself.
 # A valid SDK must provide both AE_Effect.h and AE_EffectVers.h (PiPL eSVR).
 # ============================================================================
-function(_cineiris_probe_ae_sdk candidate out_headers)
+function(_kinolens_probe_ae_sdk candidate out_headers)
     set(_headers "")
     if(candidate)
         foreach(_sub "Headers" "Examples/Headers" ".")
@@ -89,39 +101,37 @@ function(_cineiris_probe_ae_sdk candidate out_headers)
     set(${out_headers} "${_headers}" PARENT_SCOPE)
 endfunction()
 
-set(_cineiris_explicit_sdk_root "")
+set(_kinolens_explicit_sdk_root "")
 if(DEFINED CACHE{AE_SDK_ROOT} AND NOT "$CACHE{AE_SDK_ROOT}" STREQUAL "")
-    set(_cineiris_explicit_sdk_root "$CACHE{AE_SDK_ROOT}")
+    set(_kinolens_explicit_sdk_root "$CACHE{AE_SDK_ROOT}")
 endif()
 
 set(AE_SDK_HEADERS "")
-set(_cineiris_sdk_source "")
+set(_kinolens_sdk_source "")
 
-# 1. Explicit -DAE_SDK_ROOT=... (cache / command line)
-if(_cineiris_explicit_sdk_root)
-    _cineiris_probe_ae_sdk("${_cineiris_explicit_sdk_root}" AE_SDK_HEADERS)
+if(_kinolens_explicit_sdk_root)
+    _kinolens_probe_ae_sdk("${_kinolens_explicit_sdk_root}" AE_SDK_HEADERS)
     if(AE_SDK_HEADERS)
-        set(AE_SDK_ROOT "${_cineiris_explicit_sdk_root}")
-        set(_cineiris_sdk_source "-DAE_SDK_ROOT")
-    elseif(_cineiris_ae_mode STREQUAL "ON")
+        set(AE_SDK_ROOT "${_kinolens_explicit_sdk_root}")
+        set(_kinolens_sdk_source "-DAE_SDK_ROOT")
+    elseif(_kinolens_ae_mode STREQUAL "ON")
         message(FATAL_ERROR
-            "AE_SDK_ROOT='${_cineiris_explicit_sdk_root}' does not contain "
+            "AE_SDK_ROOT='${_kinolens_explicit_sdk_root}' does not contain "
             "Headers/AE_Effect.h and Headers/AE_EffectVers.h")
     else()
         message(WARNING
-            "AE_SDK_ROOT='${_cineiris_explicit_sdk_root}' does not contain "
-            "Headers/AE_Effect.h and Headers/AE_EffectVers.h; trying $ENV{AE_SDK_ROOT} "
+            "AE_SDK_ROOT='${_kinolens_explicit_sdk_root}' does not contain "
+            "Headers/AE_Effect.h and Headers/AE_EffectVers.h; trying environment AE_SDK_ROOT "
             "and common local SDK paths instead.")
     endif()
 endif()
 
-# 2. $ENV{AE_SDK_ROOT}
 if(NOT AE_SDK_HEADERS AND DEFINED ENV{AE_SDK_ROOT} AND NOT "$ENV{AE_SDK_ROOT}" STREQUAL "")
-    _cineiris_probe_ae_sdk("$ENV{AE_SDK_ROOT}" AE_SDK_HEADERS)
+    _kinolens_probe_ae_sdk("$ENV{AE_SDK_ROOT}" AE_SDK_HEADERS)
     if(AE_SDK_HEADERS)
         set(AE_SDK_ROOT "$ENV{AE_SDK_ROOT}" CACHE PATH
             "After Effects SDK root directory (containing Headers/AE_Effect.h)" FORCE)
-        set(_cineiris_sdk_source "$ENV{AE_SDK_ROOT}")
+        set(_kinolens_sdk_source "$ENV{AE_SDK_ROOT}")
     else()
         message(WARNING
             "Environment AE_SDK_ROOT='$ENV{AE_SDK_ROOT}' does not contain "
@@ -129,13 +139,9 @@ if(NOT AE_SDK_HEADERS AND DEFINED ENV{AE_SDK_ROOT} AND NOT "$ENV{AE_SDK_ROOT}" S
     endif()
 endif()
 
-# 3. Common local paths (dev workstation, user Adobe folders, vendored/sibling
-#    checkouts for CI, and common Windows SDK locations).
-if(NOT AE_SDK_HEADERS AND NOT _cineiris_ae_mode STREQUAL "OFF")
-    set(_cineiris_sdk_candidates
-        # Gitignored local SDK drop-in inside the repo (work/ is ignored)
+if(NOT AE_SDK_HEADERS AND NOT _kinolens_ae_mode STREQUAL "OFF")
+    set(_kinolens_sdk_candidates
         "${CMAKE_CURRENT_SOURCE_DIR}/work/ae_sdk_local"
-        # Common per-user Adobe / SDK locations
         "$ENV{HOME}/Documents/Adobe/After Effects SDK"
         "$ENV{HOME}/Documents/Adobe/AfterEffectsSDK"
         "$ENV{HOME}/Documents/Adobe/AE_SDK"
@@ -145,7 +151,6 @@ if(NOT AE_SDK_HEADERS AND NOT _cineiris_ae_mode STREQUAL "OFF")
         "$ENV{HOME}/Developer/AE_SDK"
         "$ENV{HOME}/SDKs/AfterEffectsSDK"
         "$ENV{HOME}/SDKs/AE_SDK"
-        # System-wide macOS / Unix locations
         "/Applications/Adobe After Effects SDK"
         "/Applications/Adobe/After Effects SDK"
         "/Library/Application Support/Adobe/After Effects SDK"
@@ -153,7 +158,6 @@ if(NOT AE_SDK_HEADERS AND NOT _cineiris_ae_mode STREQUAL "OFF")
         "/opt/adobe/AfterEffectsSDK"
         "/opt/ae_sdk"
         "/usr/local/ae_sdk"
-        # In-repo, vendored, or sibling checkouts (convenient for CI)
         "${CMAKE_CURRENT_SOURCE_DIR}/SDK"
         "${CMAKE_CURRENT_SOURCE_DIR}/ae_sdk"
         "${CMAKE_CURRENT_SOURCE_DIR}/AfterEffectsSDK"
@@ -164,19 +168,18 @@ if(NOT AE_SDK_HEADERS AND NOT _cineiris_ae_mode STREQUAL "OFF")
         "${CMAKE_CURRENT_SOURCE_DIR}/../AE_SDK"
         "${CMAKE_CURRENT_SOURCE_DIR}/../SDK"
         "${CMAKE_CURRENT_SOURCE_DIR}/../ae_sdk"
-        # Common Windows SDK locations
         "C:/Program Files/Adobe/After Effects SDK"
         "C:/SDKs/AfterEffectsSDK"
         "C:/AE_SDK"
     )
-    foreach(_cand IN LISTS _cineiris_sdk_candidates)
-        _cineiris_probe_ae_sdk("${_cand}" _cand_headers)
+    foreach(_cand IN LISTS _kinolens_sdk_candidates)
+        _kinolens_probe_ae_sdk("${_cand}" _cand_headers)
         if(_cand_headers)
             get_filename_component(_cand_abs "${_cand}" ABSOLUTE)
             set(AE_SDK_ROOT "${_cand_abs}" CACHE PATH
                 "After Effects SDK root directory (containing Headers/AE_Effect.h)" FORCE)
             set(AE_SDK_HEADERS "${_cand_headers}")
-            set(_cineiris_sdk_source "auto-detected local path")
+            set(_kinolens_sdk_source "auto-detected local path")
             break()
         endif()
     endforeach()
@@ -185,66 +188,48 @@ endif()
 set(AE_SDK_ROOT "${AE_SDK_ROOT}" CACHE PATH
     "After Effects SDK root directory (containing Headers/AE_Effect.h)")
 
-# Decide whether to configure the native AE plugin target.
-set(_cineiris_build_ae FALSE)
-if(_cineiris_ae_mode STREQUAL "OFF")
+set(_kinolens_build_ae FALSE)
+if(_kinolens_ae_mode STREQUAL "OFF")
     message(STATUS
-        "CineIris AE plugin target disabled (CINEIRIS_BUILD_AE_PLUGIN=OFF); "
-        "building cineiris_core, cineiris_cli_render, and CTest suites only.")
+        "KinoLens AE plugin target disabled (KINOLENS_BUILD_AE_PLUGIN=OFF); "
+        "building kinolens_core, kinolens_cli_render, and CTest suites only.")
 elseif(NOT APPLE AND NOT WIN32)
-    if(_cineiris_ae_mode STREQUAL "ON")
-        message(FATAL_ERROR "CineIris native plugin target supports macOS and Windows only")
+    if(_kinolens_ae_mode STREQUAL "ON")
+        message(FATAL_ERROR "KinoLens native plugin target supports macOS and Windows only")
     endif()
     message(STATUS
-        "CineIris native plugin target supports macOS and Windows only; "
-        "skipping CineIris.plugin on this platform.")
+        "KinoLens native plugin target supports macOS and Windows only; "
+        "skipping KinoLens.plugin on this platform.")
 elseif(AE_SDK_HEADERS)
-    set(_cineiris_build_ae TRUE)
-    message(STATUS "After Effects SDK found (${_cineiris_sdk_source}): ${AE_SDK_HEADERS}")
-elseif(_cineiris_ae_mode STREQUAL "ON")
+    set(_kinolens_build_ae TRUE)
+    message(STATUS "After Effects SDK found (${_kinolens_sdk_source}): ${AE_SDK_HEADERS}")
+elseif(_kinolens_ae_mode STREQUAL "ON")
     message(FATAL_ERROR
-        "CINEIRIS_BUILD_AE_PLUGIN=ON, but the After Effects SDK was not found. "
+        "KINOLENS_BUILD_AE_PLUGIN=ON, but the After Effects SDK was not found. "
         "Pass -DAE_SDK_ROOT=<path> or export AE_SDK_ROOT (expected Headers/AE_Effect.h "
-        "and Headers/AE_EffectVers.h), or use -DCINEIRIS_BUILD_AE_PLUGIN=AUTO / OFF.")
+        "and Headers/AE_EffectVers.h), or use -DKINOLENS_BUILD_AE_PLUGIN=AUTO / OFF.")
 else()
     message(STATUS
-        "After Effects SDK not found; skipping the CineIris.plugin AE target "
-        "(CINEIRIS_BUILD_AE_PLUGIN=AUTO). cineiris_core, cineiris_cli_render, and "
+        "After Effects SDK not found; skipping the KinoLens.plugin AE target "
+        "(KINOLENS_BUILD_AE_PLUGIN=AUTO). kinolens_core, kinolens_cli_render, and "
         "CTest suites will still be built. Pass -DAE_SDK_ROOT=<path> or export "
         "AE_SDK_ROOT to enable the After Effects plug-in.")
 endif()
 
-# ============================================================================
-# Source path resolution
-# Prefer CineIris-branded filenames if the AE-bridge / test squads rename them;
-# otherwise fall back to the existing filenames.
-# ============================================================================
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ae/cineiris_identity.h")
-    set(CINEIRIS_IDENTITY_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/src/ae/cineiris_identity.h")
-else()
-    set(CINEIRIS_IDENTITY_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/src/ae/ali_iris_identity.h")
-endif()
-
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ae/cineiris.r")
-    set(CINEIRIS_REZ_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/ae/cineiris.r")
-else()
-    set(CINEIRIS_REZ_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/ae/ali_iris.r")
-endif()
-
-set(CINEIRIS_PLIST_TEMPLATE "${CMAKE_CURRENT_SOURCE_DIR}/src/ae/Info.plist.in")
-
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cineiris_cli_render.cpp")
-    set(CINEIRIS_CLI_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/cineiris_cli_render.cpp")
-else()
-    set(CINEIRIS_CLI_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/iris_cli_render.cpp")
-endif()
+set(KINOLENS_IDENTITY_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/src/ae/ali_iris_identity.h")
+set(KINOLENS_REZ_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/ae/ali_iris.r")
+set(KINOLENS_PLIST_TEMPLATE "${CMAKE_CURRENT_SOURCE_DIR}/src/ae/Info.plist.in")
+set(KINOLENS_RC_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/ae/ali_iris.rc")
+set(KINOLENS_CLI_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/iris_cli_render.cpp")
 
 # ============================================================================
-# Shared per-target warnings + optimization flags
-# Release keeps -O3 / /O2 (matching CMake's Release defaults even if a toolchain
-# overrides CMAKE_CXX_FLAGS_RELEASE); Debug/sanitizer builds are untouched.
+# Shared per-target warnings + optimization flags.
+# Never enable global -mavx2 or -ffast-math. x86_64 AVX2 kernels must live in an
+# isolated translation unit or use per-function target attributes (e.g.
+# __attribute__((target("avx2,fma")))) behind CPU + OS XGETBV dispatch so the
+# baseline x86_64 slice and universal build remain safe on non-AVX2 CPUs.
 # ============================================================================
-function(cineiris_target_defaults target)
+function(kinolens_target_defaults target)
     if(MSVC)
         target_compile_options(${target} PRIVATE
             /W4
@@ -261,10 +246,11 @@ function(cineiris_target_defaults target)
 endfunction()
 
 # ============================================================================
-# Pure C++17 optical core (zero AE SDK dependency; bilingual_ui.cpp is compiled
-# WITHOUT ALIRIS_WITH_AE_SDK so offline tests exercise pure string/format logic)
+# Pure C++17 optical core (zero AE SDK dependency)
+# New v2 module files are picked up as soon as their owning squads create them;
+# once all three land they are unconditionally part of kinolens_core.
 # ============================================================================
-add_library(cineiris_core STATIC
+set(KINOLENS_CORE_SOURCES
     src/core/depth_focus.cpp
     src/core/aperture_iris.cpp
     src/core/aberrations.cpp
@@ -273,27 +259,45 @@ add_library(cineiris_core STATIC
     src/core/render_pipeline.cpp
     src/ae/bilingual_ui.cpp
 )
-target_include_directories(cineiris_core PUBLIC
+foreach(new_core_source
+        src/core/gather_uniform.cpp
+        src/core/lens_optics.cpp
+        src/core/film_finish.cpp)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${new_core_source}")
+        list(APPEND KINOLENS_CORE_SOURCES "${new_core_source}")
+    else()
+        message(STATUS "Core module not present yet (parallel wave): ${new_core_source}")
+    endif()
+endforeach()
+
+add_library(kinolens_core STATIC ${KINOLENS_CORE_SOURCES})
+target_include_directories(kinolens_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
-target_compile_features(cineiris_core PUBLIC cxx_std_17)
-target_link_libraries(cineiris_core PUBLIC Threads::Threads)
-cineiris_target_defaults(cineiris_core)
+target_compile_features(kinolens_core PUBLIC cxx_std_17)
+target_link_libraries(kinolens_core PUBLIC Threads::Threads)
+kinolens_target_defaults(kinolens_core)
 
 # ============================================================================
-# Offline visual render CLI (binary: build/cineiris_cli_render)
+# Offline visual render CLI and paired benchmark runner (not CTest tests)
 # ============================================================================
-add_executable(cineiris_cli_render "${CINEIRIS_CLI_SOURCE}")
-target_link_libraries(cineiris_cli_render PRIVATE cineiris_core Threads::Threads)
-target_compile_features(cineiris_cli_render PRIVATE cxx_std_17)
-cineiris_target_defaults(cineiris_cli_render)
+add_executable(kinolens_cli_render "${KINOLENS_CLI_SOURCE}")
+target_compile_definitions(kinolens_cli_render PRIVATE KINOLENS_V2=1)
+target_link_libraries(kinolens_cli_render PRIVATE kinolens_core Threads::Threads)
+target_compile_features(kinolens_cli_render PRIVATE cxx_std_17)
+kinolens_target_defaults(kinolens_cli_render)
+
+add_executable(bench_render tests/bench_render.cpp)
+target_link_libraries(bench_render PRIVATE kinolens_core Threads::Threads)
+target_compile_features(bench_render PRIVATE cxx_std_17)
+kinolens_target_defaults(bench_render)
 
 # ============================================================================
-# CTest unit test suites (all linked against pure cineiris_core)
+# Unit & stress CTest suites
 # ============================================================================
 if(BUILD_TESTING)
-    set(CINEIRIS_TEST_SUITES
+    set(KINOLENS_TEST_SUITES
         test_depth_focus
         test_aperture_iris
         test_aberrations
@@ -302,102 +306,119 @@ if(BUILD_TESTING)
         test_render_pipeline
         test_bilingual_ui
         test_pixel_convert
+        test_stress_edge
     )
-
-    # ------------------------------------------------------------------------
-    # [MASTER / SQUAD 5] Stress & edge-case suite hook
-    # tests/test_stress_edge.cpp is owned by Squad 5. It is auto-registered as
-    # soon as the file exists (guarded by EXISTS so configure succeeds both
-    # before and after it lands). Master may append further suites to
-    # CINEIRIS_TEST_SUITES in this block.
-    # ------------------------------------------------------------------------
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_stress_edge.cpp")
-        list(APPEND CINEIRIS_TEST_SUITES test_stress_edge)
-    endif()
-
-    foreach(suite IN LISTS CINEIRIS_TEST_SUITES)
-        add_executable(${suite} "tests/${suite}.cpp")
-        target_link_libraries(${suite} PRIVATE cineiris_core Threads::Threads)
-        target_compile_features(${suite} PRIVATE cxx_std_17)
-        cineiris_target_defaults(${suite})
-        add_test(NAME ${suite} COMMAND ${suite})
-        if(suite STREQUAL "test_stress_edge")
-            # Sanitizer / stress runs need more headroom than pure unit suites.
-            set_tests_properties(${suite} PROPERTIES TIMEOUT 300)
+    foreach(new_suite
+            test_gather_uniform
+            test_lens_optics
+            test_film_finish
+            test_v2_parity)
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${new_suite}.cpp")
+            list(APPEND KINOLENS_TEST_SUITES ${new_suite})
         else()
+            message(STATUS "Test suite not present yet (parallel wave): ${new_suite}")
+        endif()
+    endforeach()
+    list(REMOVE_DUPLICATES KINOLENS_TEST_SUITES)
+
+    foreach(suite IN LISTS KINOLENS_TEST_SUITES)
+        add_executable(${suite} "tests/${suite}.cpp")
+        if(suite STREQUAL "test_v2_parity" OR suite STREQUAL "test_stress_edge")
+            target_compile_definitions(${suite} PRIVATE KINOLENS_V2=1)
+        endif()
+        target_link_libraries(${suite} PRIVATE kinolens_core Threads::Threads)
+        target_compile_features(${suite} PRIVATE cxx_std_17)
+        kinolens_target_defaults(${suite})
+        # test_v2_parity requires external v1 golden raw dumps; register it with
+        # CTest only when the caller supplies KINOLENS_V1_GOLDEN_DIR.
+        if(suite STREQUAL "test_v2_parity")
+            if(KINOLENS_V1_GOLDEN_DIR)
+                add_test(NAME ${suite}
+                         COMMAND ${suite} --ref "${KINOLENS_V1_GOLDEN_DIR}")
+                set_tests_properties(${suite} PROPERTIES TIMEOUT 600 LABELS "parity")
+            else()
+                message(STATUS
+                    "test_v2_parity built but not added to default CTest; run it with "
+                    "--ref <v1_raw_dir> or pass -DKINOLENS_V1_GOLDEN_DIR=<v1_raw_dir>.")
+            endif()
+        else()
+            add_test(NAME ${suite} COMMAND ${suite})
+        endif()
+        if(suite STREQUAL "test_stress_edge")
+            set_tests_properties(${suite} PROPERTIES TIMEOUT 300)
+        elseif(NOT suite STREQUAL "test_v2_parity")
             set_tests_properties(${suite} PROPERTIES TIMEOUT 120)
         endif()
     endforeach()
 endif()
 
 # ============================================================================
-# Native After Effects plugin MODULE -> CineIris.plugin
-# Compiled WITH ALIRIS_WITH_AE_SDK=1 (and CINEIRIS_WITH_AE_SDK=1).
+# Native After Effects plugin MODULE -> KinoLens.plugin (macOS) / .aex (Windows)
 # ============================================================================
-if(_cineiris_build_ae)
-    set(CINEIRIS_PIPL_FILE "${CMAKE_BINARY_DIR}/cineiris.pipl")
+if(_kinolens_build_ae)
+    set(KINOLENS_PIPL_FILE "${CMAKE_BINARY_DIR}/kinolens.pipl")
 
     add_custom_command(
-        OUTPUT "${CINEIRIS_PIPL_FILE}"
+        OUTPUT "${KINOLENS_PIPL_FILE}"
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/make_pipl.py"
-                --identity "${CINEIRIS_IDENTITY_HEADER}"
+                --identity "${KINOLENS_IDENTITY_HEADER}"
                 --sdk-headers "${AE_SDK_HEADERS}"
-                --out "${CINEIRIS_PIPL_FILE}"
+                --out "${KINOLENS_PIPL_FILE}"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/make_pipl.py"
-                "${CINEIRIS_IDENTITY_HEADER}"
+                "${KINOLENS_IDENTITY_HEADER}"
                 "${AE_SDK_HEADERS}/AE_EffectVers.h"
-        COMMENT "Generating CineIris PiPL binary"
+        COMMENT "Generating KinoLens PiPL binary (kinolens.pipl)"
         VERBATIM
     )
-    add_custom_target(cineiris_pipl DEPENDS "${CINEIRIS_PIPL_FILE}")
+    add_custom_target(kinolens_pipl DEPENDS "${KINOLENS_PIPL_FILE}")
 
     set_source_files_properties(
-        "${CINEIRIS_REZ_SOURCE}"
-        "${CINEIRIS_PLIST_TEMPLATE}"
+        "${KINOLENS_REZ_SOURCE}"
+        "${KINOLENS_PLIST_TEMPLATE}"
         PROPERTIES HEADER_FILE_ONLY TRUE
     )
 
-    add_library(CineIris MODULE
+    set(KINOLENS_MODULE_SOURCES
         src/ae/ae_effect.cpp
         src/ae/bilingual_ui.cpp
-        "${CINEIRIS_REZ_SOURCE}"
-        "${CINEIRIS_PLIST_TEMPLATE}"
+        "${KINOLENS_REZ_SOURCE}"
+        "${KINOLENS_PLIST_TEMPLATE}"
     )
-    add_dependencies(CineIris cineiris_pipl)
+    if(WIN32)
+        list(APPEND KINOLENS_MODULE_SOURCES "${KINOLENS_RC_SOURCE}")
+    endif()
 
-    # ALIRIS_WITH_AE_SDK is intentionally retained: `grep -rn ALIRIS_WITH_AE_SDK
-    # src tests` shows ae_effect.cpp, ae_params.h, ae_pixel_convert.h,
-    # bilingual_ui.h/.cpp, and tests/test_bilingual_ui.cpp still guard on it
-    # (owned by the AE-bridge squads). CINEIRIS_WITH_AE_SDK is defined alongside
-    # it as a forward-compatible alias for any future source migration.
-    target_compile_definitions(CineIris PRIVATE
+    add_library(KinoLens MODULE ${KINOLENS_MODULE_SOURCES})
+    add_dependencies(KinoLens kinolens_pipl)
+
+    target_compile_definitions(KinoLens PRIVATE
         ALIRIS_WITH_AE_SDK=1
-        CINEIRIS_WITH_AE_SDK=1
+        KINOLENS_WITH_AE_SDK=1
     )
-    target_include_directories(CineIris PRIVATE
+    target_include_directories(KinoLens PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}"
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
         "${CMAKE_BINARY_DIR}"
     )
-    target_include_directories(CineIris SYSTEM PRIVATE
+    target_include_directories(KinoLens SYSTEM PRIVATE
         "${AE_SDK_HEADERS}"
         "${AE_SDK_HEADERS}/SP"
         "${AE_SDK_ROOT}"
         "${AE_SDK_ROOT}/Headers"
         "${AE_SDK_ROOT}/Headers/SP"
     )
-    target_compile_features(CineIris PRIVATE cxx_std_17)
-    target_link_libraries(CineIris PRIVATE cineiris_core Threads::Threads)
-    cineiris_target_defaults(CineIris)
+    target_compile_features(KinoLens PRIVATE cxx_std_17)
+    target_link_libraries(KinoLens PRIVATE kinolens_core Threads::Threads)
+    kinolens_target_defaults(KinoLens)
 
-    set_target_properties(CineIris PROPERTIES
+    set_target_properties(KinoLens PROPERTIES
         PREFIX ""
         SUFFIX ""
-        OUTPUT_NAME "CineIris"
+        OUTPUT_NAME "KinoLens"
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/module"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/module"
-        MACOSX_BUNDLE_BUNDLE_NAME "${CINEIRIS_BUNDLE_NAME}"
-        MACOSX_BUNDLE_GUI_IDENTIFIER "${CINEIRIS_BUNDLE_ID}"
+        MACOSX_BUNDLE_BUNDLE_NAME "${KINOLENS_BUNDLE_NAME}"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "${KINOLENS_BUNDLE_ID}"
     )
 
     if(APPLE)
@@ -405,54 +426,60 @@ if(_cineiris_build_ae)
         find_program(CODESIGN codesign REQUIRED)
         find_program(PLUTIL plutil REQUIRED)
 
-        target_compile_options(CineIris PRIVATE -fvisibility=hidden -Wno-pragma-pack)
-        target_link_options(CineIris PRIVATE "-Wl,-exported_symbol,_EffectMain")
-        target_link_libraries(CineIris PRIVATE "-framework CoreGraphics" "-framework CoreFoundation")
+        target_compile_options(KinoLens PRIVATE -fvisibility=hidden -Wno-pragma-pack)
+        target_link_options(KinoLens PRIVATE "-Wl,-exported_symbol,_EffectMain")
+        target_link_libraries(KinoLens PRIVATE "-framework CoreGraphics" "-framework CoreFoundation")
 
-        set(CINEIRIS_BUNDLE "${CMAKE_BINARY_DIR}/CineIris.plugin")
-        set(CINEIRIS_RSRC "${CMAKE_BINARY_DIR}/CineIris.rsrc")
-        set(CINEIRIS_PIPL_R "${CMAKE_BINARY_DIR}/CineIrisPiPL.r")
+        set(KINOLENS_BUNDLE "${CMAKE_BINARY_DIR}/KinoLens.plugin")
+        set(KINOLENS_RSRC "${CMAKE_BINARY_DIR}/KinoLens.rsrc")
+        set(KINOLENS_PIPL_R "${CMAKE_BINARY_DIR}/KinoLensPiPL.r")
 
-        configure_file("${CINEIRIS_PLIST_TEMPLATE}" "${CMAKE_BINARY_DIR}/Info.plist" @ONLY)
+        configure_file("${KINOLENS_PLIST_TEMPLATE}" "${CMAKE_BINARY_DIR}/Info.plist" @ONLY)
         file(WRITE "${CMAKE_BINARY_DIR}/PkgInfo" "eFKTFXTC")
 
-        add_custom_command(TARGET CineIris POST_BUILD
+        add_custom_command(TARGET KinoLens POST_BUILD
             COMMAND "${XCRUN}" clang -E -P -x c
                     -I "${CMAKE_CURRENT_SOURCE_DIR}/src/ae"
                     -I "${AE_SDK_HEADERS}"
-                    "${CINEIRIS_REZ_SOURCE}"
-                    -o "${CINEIRIS_PIPL_R}"
-            COMMAND "${XCRUN}" Rez -useDF "${CINEIRIS_PIPL_R}" -o "${CINEIRIS_RSRC}"
+                    "${KINOLENS_REZ_SOURCE}"
+                    -o "${KINOLENS_PIPL_R}"
+            COMMAND "${XCRUN}" Rez -useDF "${KINOLENS_PIPL_R}" -o "${KINOLENS_RSRC}"
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/make_pipl.py"
-                    --identity "${CINEIRIS_IDENTITY_HEADER}"
+                    --identity "${KINOLENS_IDENTITY_HEADER}"
                     --sdk-headers "${AE_SDK_HEADERS}"
-                    --out "${CINEIRIS_PIPL_FILE}"
-                    --verify-rsrc "${CINEIRIS_RSRC}"
+                    --out "${KINOLENS_PIPL_FILE}"
+                    --verify-rsrc "${KINOLENS_RSRC}"
             COMMAND "${CMAKE_COMMAND}" -E make_directory
-                    "${CINEIRIS_BUNDLE}/Contents/MacOS"
-                    "${CINEIRIS_BUNDLE}/Contents/Resources"
+                    "${KINOLENS_BUNDLE}/Contents/MacOS"
+                    "${KINOLENS_BUNDLE}/Contents/Resources"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                    "$<TARGET_FILE:CineIris>"
-                    "${CINEIRIS_BUNDLE}/Contents/MacOS/CineIris"
+                    "$<TARGET_FILE:KinoLens>"
+                    "${KINOLENS_BUNDLE}/Contents/MacOS/KinoLens"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                    "${CINEIRIS_RSRC}"
-                    "${CINEIRIS_BUNDLE}/Contents/Resources/CineIris.rsrc"
+                    "${KINOLENS_RSRC}"
+                    "${KINOLENS_BUNDLE}/Contents/Resources/KinoLens.rsrc"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
                     "${CMAKE_BINARY_DIR}/Info.plist"
-                    "${CINEIRIS_BUNDLE}/Contents/Info.plist"
+                    "${KINOLENS_BUNDLE}/Contents/Info.plist"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
                     "${CMAKE_BINARY_DIR}/PkgInfo"
-                    "${CINEIRIS_BUNDLE}/Contents/PkgInfo"
-            COMMAND "${PLUTIL}" -lint "${CINEIRIS_BUNDLE}/Contents/Info.plist"
-            COMMAND "${CODESIGN}" --force --sign - "${CINEIRIS_BUNDLE}"
-            COMMAND "${CODESIGN}" --verify --strict "${CINEIRIS_BUNDLE}"
-            COMMENT "Assembling and signing universal CineIris.plugin"
+                    "${KINOLENS_BUNDLE}/Contents/PkgInfo"
+            COMMAND "${PLUTIL}" -lint "${KINOLENS_BUNDLE}/Contents/Info.plist"
+            COMMAND "${CODESIGN}" --force --sign - "${KINOLENS_BUNDLE}"
+            COMMAND "${CODESIGN}" --verify --strict "${KINOLENS_BUNDLE}"
+            COMMENT "Assembling and signing universal KinoLens.plugin"
             VERBATIM
         )
     elseif(WIN32)
-        target_compile_definitions(CineIris PRIVATE
+        target_compile_definitions(KinoLens PRIVATE
             _WINDOWS=1 AE_OS_WIN=1 WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS
         )
-        set_target_properties(CineIris PROPERTIES SUFFIX ".aex")
+        set_target_properties(KinoLens PROPERTIES SUFFIX ".aex")
+        # Make kinolens.pipl available beside the .rc compilation directory.
+        add_custom_command(TARGET KinoLens PRE_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${KINOLENS_PIPL_FILE}" "${CMAKE_CURRENT_BINARY_DIR}/kinolens.pipl"
+            VERBATIM
+        )
     endif()
 endif()

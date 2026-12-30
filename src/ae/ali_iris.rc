@@ -1,8 +1,8 @@
 #include <winver.h>
 
 1 VERSIONINFO
- FILEVERSION 1,0,0,0
- PRODUCTVERSION 1,0,0,0
+ FILEVERSION 2,0,0,0
+ PRODUCTVERSION 2,0,0,0
  FILEOS VOS_NT_WINDOWS32
  FILETYPE VFT_DLL
 BEGIN
@@ -10,10 +10,10 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "FileDescription", "CineIris Optical Depth of Field"
-            VALUE "FileVersion", "1.0.0"
-            VALUE "ProductName", "CineIris"
-            VALUE "ProductVersion", "1.0.0"
+            VALUE "FileDescription", "KinoLens Cinema Lens Optical Depth of Field"
+            VALUE "FileVersion", "2.0.0"
+            VALUE "ProductName", "KinoLens"
+            VALUE "ProductVersion", "2.0.0"
         END
     END
     BLOCK "VarFileInfo"
@@ -22,4 +22,4 @@ BEGIN
     END
 END
 
-16000 PiPL "cineiris.pipl"
+16000 PiPL "kinolens.pipl"

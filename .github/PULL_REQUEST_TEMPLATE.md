@@ -1,5 +1,5 @@
 <!--
-Thanks for contributing to CineIris! / 感谢贡献！
+Thanks for contributing to KinoLens! / 感谢为 KinoLens 贡献！
 Keep the summary short; English or 中文 are both fine. / 中英文均可，简明扼要即可。
 -->
 

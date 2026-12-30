@@ -1,3 +1,4 @@
+// KinoLens 电影光学镜头 v2.0.0 — Rez PiPL resource (identity macros in ali_iris_identity.h).
 #include "AE_EffectVers.h"
 #include "ali_iris_identity.h"
 

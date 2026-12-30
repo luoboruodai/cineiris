@@ -1,5 +1,5 @@
 #pragma once
-// CineIris for After Effects — Trilingual Effect Controls UI & Dynamic Graying
+// KinoLens for After Effects — Trilingual Effect Controls UI & Dynamic Graying
 #include "core/iris_types.h"
 #include "core/iris_param_spec.h"
 #include <cstddef>

@@ -4,11 +4,19 @@
 // occlusion (no halo bleeding), mix %, determinism, and output sanitization.
 
 #include "core/render_pipeline.h"
+#include "core/gather_warp.h"
 #include "test_helpers.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <limits>
+#include <mutex>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include <thread>
 
 namespace {
 
@@ -597,7 +605,518 @@ void testAnamorphicPresetHdrFloatNotCrushed() {
     CHECK(aliris_test::averageLuminance(outSdr) > 0.5f * aliris_test::averageLuminance(sdr));
 }
 
+namespace {
+
+bool sameBits(const FloatImage& a, const FloatImage& b) {
+    return a.width == b.width && a.height == b.height &&
+           a.pixels.size() == b.pixels.size() &&
+           (a.pixels.empty() ||
+            std::memcmp(a.pixels.data(), b.pixels.data(), a.pixels.size() * sizeof(PixelF)) == 0);
+}
+
+int meanRgbDiffCount(const FloatImage& a, const FloatImage& b, float tol) {
+    int n = 0;
+    for (size_t i = 0; i < a.pixels.size() && i < b.pixels.size(); ++i) {
+        if (std::fabs(a.pixels[i].r - b.pixels[i].r) > tol ||
+            std::fabs(a.pixels[i].g - b.pixels[i].g) > tol ||
+            std::fabs(a.pixels[i].b - b.pixels[i].b) > tol) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+FloatImage makeUniformBgDepth(int w, int h, float value) {
+    return FloatImage(w, h, {value, value, value, 1.0f});
+}
+
+}  // namespace
+
+// Zero blur radius must still run active v1/v2 post stages; pupil profile alone and
+// Mix 0 must remain exact bypasses, and RenderStats must be reset on bypass/early exit.
+void testZeroBlurPostStagesAndBypassStats() {
+    const int w = 73, h = 41;
+    FloatImage input(w, h);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const float t = static_cast<float>(x) / static_cast<float>(w - 1);
+            input.at(x, y) = {0.2f + 0.6f * t, 0.25f, 0.15f + 0.5f * t, 1.0f};
+        }
+    }
+    for (int y = 6; y < h; y += 9) {
+        for (int x = 5; x < w; x += 11) input.at(x, y) = {6.0f, 5.0f, 3.0f, 0.8f};
+    }
+
+    IrisParams base = makeNeutralParams();
+    base.blurRadiusPx = 0.0f;
+    base.bloomAmount = 0.0f;
+    base.deakinizer = 0.0f;
+    base.arcsIntensity = 0.0f;
+    base.ringGlow = 0.0f;
+
+    RenderStats stats;
+    stats.samplesUsed = 999;
+    stats.usedUniformGather = true;
+    stats.depthMs = 42.0;
+    const FloatImage identityOut = renderIrisFrame(input, {}, base, makeCtx(w, h, 64), &stats);
+    CHECK(sameBits(identityOut, input));
+    CHECK(stats.samplesUsed == 0 && !stats.usedUniformGather);
+    CHECK(stats.depthMs == 0.0 && stats.pupilMs == 0.0 && stats.gatherMs == 0.0 && stats.finishMs == 0.0);
+    CHECK(stats.elapsedMs >= 0.0);
+
+    // Invalid input resets every stats field even on early return.
+    stats.samplesUsed = 55;
+    stats.usedUniformGather = true;
+    stats.elapsedMs = 123.0;
+    stats.gatherMs = 9.0;
+    CHECK(renderIrisFrame(FloatImage(), {}, base, {}, &stats).empty());
+    CHECK(stats.samplesUsed == 0 && !stats.usedUniformGather);
+    CHECK(stats.depthMs == 0.0 && stats.pupilMs == 0.0 && stats.gatherMs == 0.0 &&
+          stats.finishMs == 0.0 && stats.elapsedMs >= 0.0);
+
+    // Pupil profile alone cannot activate zero blur.
+    for (PupilProfile prof : {PupilProfile::Soft, PupilProfile::Ring}) {
+        IrisParams p = base;
+        p.pupilProfile = prof;
+        const FloatImage out = renderIrisFrame(input, {}, p, makeCtx(w, h, 64));
+        CHECK(sameBits(out, input));
+    }
+
+    struct PostCase { const char* name; IrisParams p; };
+    IrisParams pOptics = base;
+    pOptics.streakAmount = 1.0f; pOptics.streakLength = 0.2f;
+    pOptics.ghostAmount = 0.5f; pOptics.veilAmount = 0.5f; pOptics.vignetteStops = 2.0f;
+    IrisParams pVignetteOnly = base;
+    pVignetteOnly.vignetteStops = 1.5f;
+    IrisParams pHalation = base;
+    pHalation.halationAmount = 0.6f; pHalation.halationRadiusPx = 6.0f;
+    IrisParams pGrain = base;
+    pGrain.grainAmount = 0.05f; pGrain.grainSizePx = 1.5f;
+    IrisParams pTone = base;
+    pTone.rolloff = 0.8f; pTone.blackPoint = 0.02f;
+    IrisParams pBars = base;
+    pBars.barsAspect = BarsAspect::Scope239;
+    IrisParams pBloom = base;
+    pBloom.bloomAmount = 0.4f;
+    IrisParams pWarp = base;
+    pWarp.lateralCA = 3.0f;
+
+    const PostCase cases[] = {
+        {"optics", pOptics}, {"vignette_only", pVignetteOnly}, {"halation", pHalation},
+        {"grain", pGrain}, {"tone", pTone}, {"bars", pBars}, {"bloom", pBloom}, {"lateralCA", pWarp}
+    };
+    for (const PostCase& c : cases) {
+        const FloatImage out = renderIrisFrame(input, {}, c.p, makeCtx(w, h, 64));
+        CHECK(isValidOutput(out, w, h));
+        CHECK(meanRgbDiffCount(input, out, 1e-4f) > 0);
+        for (size_t i = 0; i < out.pixels.size(); ++i) {
+            CHECK_NEAR(out.pixels[i].a, input.pixels[i].a, 1e-5f);
+        }
+        // Mix 0 bypasses every active post stage bit-exactly.
+        IrisParams pm = c.p;
+        pm.mixPercent = 0.0f;
+        CHECK(sameBits(renderIrisFrame(input, {}, pm, makeCtx(w, h, 64)), input));
+    }
+
+    // downsampleAspect <= 0 or nonfinite falls back to 1; v1-only geometry ignores it.
+    IrisParams pv = pVignetteOnly;
+    RenderContext c1 = makeCtx(w, h, 64);
+    RenderContext cBad = c1;
+    cBad.downsampleAspect = 0.0f;
+    RenderContext cNan = c1;
+    cNan.downsampleAspect = std::numeric_limits<float>::quiet_NaN();
+    CHECK(sameBits(renderIrisFrame(input, {}, pv, c1), renderIrisFrame(input, {}, pv, cBad)));
+    CHECK(sameBits(renderIrisFrame(input, {}, pv, c1), renderIrisFrame(input, {}, pv, cNan)));
+    RenderContext cDs2 = c1;
+    cDs2.downsampleAspect = 2.0f;
+    CHECK(!sameBits(renderIrisFrame(input, {}, pv, c1), renderIrisFrame(input, {}, pv, cDs2)));
+    CHECK(sameBits(renderIrisFrame(input, {}, base, c1), renderIrisFrame(input, {}, base, cDs2)));
+}
+
+// Exact-guard uniform classification: identical positive depth & CoC, opaque alpha,
+// sane RGB and zero field warp / bokeh CA dispatch to B; every tiny violation falls back.
+void testUniformDispatchGuardExactness() {
+    const int w = 96, h = 60;
+    FloatImage input(w, h);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const float v = 0.05f + 0.9f * static_cast<float>(x + y * w) / static_cast<float>(w * h);
+            input.at(x, y) = {v, 0.5f * v + 0.1f, 0.8f * v, 1.0f};
+        }
+    }
+    input.at(20, 15) = {4.0f, 3.0f, 2.0f, 1.0f};  // HDR below 65504
+    input.at(60, 40) = {2.5f, 1.5f, 0.5f, 1.0f};
+
+    FloatImage depth = makeUniformBgDepth(w, h, 0.85f);
+    IrisParams p = makeNeutralParams();
+    p.depthSource = DepthSource::ExternalLayer;
+    p.depthMode = DepthMode::Normalized;
+    p.rackFocus = 0.2f;
+    p.focusBand = 0.02f;
+    p.blurRadiusPx = 20.0f;
+    p.spreadForeground = true;
+    p.protectEdges = true;
+    p.highlightGain = 2.0f;
+    p.bloomAmount = 0.12f;
+    const RenderContext ctx = makeCtx(w, h, 64);
+
+    RenderStats st;
+    const FloatImage uni = renderIrisFrame(input, {&depth}, p, ctx, &st);
+    CHECK(st.usedUniformGather);
+    CHECK(st.samplesUsed == 64);
+    CHECK(isValidOutput(uni, w, h));
+    CHECK(meanRgbDiffCount(input, uni, 1e-4f) > (w * h) / 4);
+
+    // Positive depth guard: depth = 0 is not > 0, and in-focus CoC = 0 is < 0.5.
+    {
+        FloatImage zeroDepth = makeUniformBgDepth(w, h, 0.0f);
+        IrisParams pz = p;
+        pz.rackFocus = 0.0f;  // CoC 0 at depth 0 -> below 0.5 threshold
+        RenderStats sz;
+        renderIrisFrame(input, {&zeroDepth}, pz, ctx, &sz);
+        CHECK(!sz.usedUniformGather);
+    }
+
+    // Single-pixel perturbations of exact classification conditions.
+    {
+        FloatImage d2 = depth;
+        d2.at(3, 4) = {0.8505f, 0.8505f, 0.8505f, 1.0f};
+        RenderStats s;
+        renderIrisFrame(input, {&d2}, p, ctx, &s);
+        CHECK(!s.usedUniformGather);
+        CHECK(s.samplesUsed == 64);  // still blurred via general gather
+    }
+    {
+        FloatImage in2 = input;
+        in2.at(7, 8).a = 0.999999f;
+        RenderStats s;
+        renderIrisFrame(in2, {&depth}, p, ctx, &s);
+        CHECK(!s.usedUniformGather);
+    }
+    {
+        FloatImage in2 = input;
+        in2.at(7, 8).r = 65505.0f;  // above 65504 bound
+        RenderStats s;
+        renderIrisFrame(in2, {&depth}, p, ctx, &s);
+        CHECK(!s.usedUniformGather);
+    }
+    {
+        FloatImage in2 = input;
+        in2.at(7, 8).g = -1e-6f;  // negative RGB
+        RenderStats s;
+        renderIrisFrame(in2, {&depth}, p, ctx, &s);
+        CHECK(!s.usedUniformGather);
+    }
+    {
+        FloatImage in2 = input;
+        in2.at(7, 8).b = std::numeric_limits<float>::quiet_NaN();
+        RenderStats s;
+        renderIrisFrame(in2, {&depth}, p, ctx, &s);
+        CHECK(!s.usedUniformGather);
+    }
+    struct KnobCase { const char* name; IrisParams p; };
+    IrisParams ps = p; ps.swirl = 1e-3f;
+    IrisParams pc = p; pc.coma = 1e-3f;
+    IrisParams pa = p; pa.astigmatism = 1e-3f;
+    IrisParams pce = p; pce.catEyeVignette = 1e-3f;
+    IrisParams pbca = p; pbca.bokehCA = 1e-3f;
+    IrisParams pg = p; pg.highlightGain = 9.0f;  // outside bounded [0,8] setting
+    const KnobCase knobs[] = {
+        {"swirl", ps}, {"coma", pc}, {"astig", pa}, {"catEye", pce},
+        {"bokehCA", pbca}, {"gainBound", pg}
+    };
+    for (const KnobCase& k : knobs) {
+        RenderStats s;
+        renderIrisFrame(input, {&depth}, k.p, ctx, &s);
+        CHECK(!s.usedUniformGather);
+    }
+
+    // Small uniform CoC (< 0.5 px) must not dispatch to B and reports zero prepared samples.
+    {
+        IrisParams pr = p;
+        pr.blurRadiusPx = 0.2f;
+        pr.bloomAmount = 0.0f;
+        RenderStats sr;
+        renderIrisFrame(input, {&depth}, pr, ctx, &sr);
+        CHECK(!sr.usedUniformGather);
+        CHECK(sr.samplesUsed == 0);
+        CHECK(sr.pupilMs == 0.0);
+    }
+
+    // Squeezed / anamorphic uniform frames and non-Round shapes still dispatch (shape stays in taps).
+    {
+        IrisParams pAn = p;
+        pAn.apertureShape = ApertureShape::Polygon;
+        pAn.blades = 6;
+        pAn.anamorphicRatio = 2.0f;
+        RenderStats sa;
+        renderIrisFrame(input, {&depth}, pAn, ctx, &sa);
+        CHECK(sa.usedUniformGather);
+    }
+
+    // Custom bokehCA=0 but foreground negative CoC anywhere must prevent uniform dispatch.
+    {
+        FloatImage dFg = depth;
+        for (int y = 10; y < 20; ++y)
+            for (int x = 10; x < 20; ++x) dFg.at(x, y) = {0.05f, 0.05f, 0.05f, 1.0f};
+        RenderStats sf;
+        renderIrisFrame(input, {&dFg}, p, ctx, &sf);
+        CHECK(!sf.usedUniformGather);
+    }
+
+    // Effective highlight gain parity between B dispatch and A fallback: gain 8.0 (dispatch)
+    // vs gain 8.5 (rejected by setting bound, internally clamped to 8.0 by both paths).
+    {
+        IrisParams p8 = p;
+        p8.highlightGain = 8.0f;
+        p8.bloomAmount = 0.0f;
+        IrisParams p85 = p8;
+        p85.highlightGain = 8.5f;
+        RenderStats s8, s85;
+        const FloatImage o8 = renderIrisFrame(input, {&depth}, p8, ctx, &s8);
+        const FloatImage o85 = renderIrisFrame(input, {&depth}, p85, ctx, &s85);
+        CHECK(s8.usedUniformGather && !s85.usedUniformGather);
+        const float l8 = aliris_test::averageLuminance(o8);
+        const float l85 = aliris_test::averageLuminance(o85);
+        CHECK(l8 > 1e-4f);
+        CHECK_NEAR(l85, l8, 0.08f * l8 + 1e-3f);
+    }
+}
+
+// 1 / 4 / 8 / auto and zero-worker inline fallback are bit-identical, including
+// SIMD-tail sizes and full v2 post chain; SIMD also matches scalar reference closely.
+void testBitIdentity1_4_8_AutoNoWorkerAndTails() {
+    detail::gather::setForceScalarGatherForTest(false);
+    detail::setExecutorTestMaxHelpers(-1);
+    struct Dim { int w, h; };
+    const Dim dims[] = {{65, 37}, {1, 19}, {23, 1}, {3, 3}, {13, 11}, {641, 359}};
+    for (const Dim d : dims) {
+        FloatImage input(d.w, d.h);
+        for (int y = 0; y < d.h; ++y) {
+            for (int x = 0; x < d.w; ++x) {
+                const float t = static_cast<float>(x) / static_cast<float>(d.w);
+                const float u = static_cast<float>(y) / static_cast<float>(d.h);
+                const float a = (x % 9 == 0) ? 0.55f : 1.0f;
+                input.at(x, y) = {0.1f + 0.7f * t, 0.2f + 0.5f * u, 0.3f + 0.3f * t * u, a};
+            }
+        }
+        FloatImage depth(d.w, d.h);
+        for (int y = 0; y < d.h; ++y) {
+            for (int x = 0; x < d.w; ++x) {
+                // Depth cliff + smooth ramp.
+                float z = (x < d.w / 3) ? 0.12f : 0.88f - 0.3f * (static_cast<float>(y) / d.h);
+                depth.at(x, y) = {z, z, z, 1.0f};
+            }
+        }
+        IrisParams p = makeNeutralParams();
+        p.quality = QualityLevel::Standard;
+        p.blurRadiusPx = 14.0f;
+        p.spreadForeground = true;
+        p.swirl = 0.45f;
+        p.coma = 8.0f;
+        p.astigmatism = 6.0f;
+        p.catEyeVignette = 0.35f;
+        p.bokehCA = 0.4f;
+        p.anamorphicRatio = 1.6f;
+        p.apertureShape = ApertureShape::Polygon;
+        p.blades = 7;
+        p.highlightGain = 1.2f;
+        p.bloomAmount = 0.08f;
+        p.lensDistortion = -0.06f;
+        p.lateralCA = 0.7f;
+        p.grainAmount = 0.02f;
+        p.rolloff = 0.4f;
+
+        RenderContext ctx = makeCtx(d.w, d.h, 32);
+        ctx.randomSeed = 12345u;
+        const bool heavy = (d.w * d.h > 200000);
+        const int budgets[] = {1, 4, 8, 0};
+        FloatImage ref;
+        for (int th : budgets) {
+            detail::setThreadCountOverride(th);
+            RenderStats s;
+            const FloatImage out = renderIrisFrame(input, {&depth}, p, ctx, &s);
+            if (th == 1) {
+                ref = out;
+                CHECK(!s.usedUniformGather);
+                CHECK(s.samplesUsed == 32);
+            } else {
+                CHECK(sameBits(out, ref));
+            }
+            (void)heavy;
+        }
+        // No-worker fallback (inline spans, zero helpers leased) must also be bit-exact.
+        detail::setThreadCountOverride(0);
+        detail::setExecutorTestMaxHelpers(0);
+        CHECK(sameBits(renderIrisFrame(input, {&depth}, p, ctx), ref));
+        detail::setExecutorTestMaxHelpers(-1);
+
+        // Scalar reference vs SIMD kernel closeness (parity sanity).
+        if (d.w * d.h <= 200000 || d.w == 641) {
+            detail::gather::setForceScalarGatherForTest(true);
+            const FloatImage sc = renderIrisFrame(input, {&depth}, p, ctx);
+            detail::gather::setForceScalarGatherForTest(false);
+            CHECK(isValidOutput(sc, d.w, d.h));
+            float maxD = 0.0f;
+            for (size_t i = 0; i < ref.pixels.size(); ++i) {
+                maxD = std::max(maxD, std::fabs(ref.pixels[i].r - sc.pixels[i].r));
+                maxD = std::max(maxD, std::fabs(ref.pixels[i].g - sc.pixels[i].g));
+            }
+            CHECK(maxD < 0.02f);
+        }
+    }
+    detail::setThreadCountOverride(0);
+    detail::gather::setForceScalarGatherForTest(false);
+    detail::setExecutorTestMaxHelpers(-1);
+}
+
+// Concurrent shuffled renders with different seeds/params, executor saturation,
+// nested dispatch, first-exception propagation after drain, and stats stage bounds.
+void testConcurrentShuffledAndExecutorGuarantees() {
+    struct Task { IrisParams p; FloatImage input; FloatImage depth; uint32_t seed; };
+    std::vector<Task> tasks;
+    const int w = 53, h = 37;
+    for (int k = 0; k < 8; ++k) {
+        Task t;
+        t.input = aliris_test::makePointLightGrid(w, h, 11, 2.0f + k);
+        for (PixelF& px : t.input.pixels) px.a = (px.a * 0.9f);
+        t.depth = makeBoxDepth(w, h, 0.85f - 0.05f * (k % 3), 0.15f + 0.04f * (k % 4));
+        t.p = makeNeutralParams();
+        t.p.blurRadiusPx = 10.0f + k;
+        t.p.coma = 5.0f * ((k % 3) - 1);
+        t.p.bokehCA = 0.25f;
+        t.p.swirl = (k % 2) ? 0.3f : -0.2f;
+        t.p.catEyeVignette = 0.2f;
+        t.p.mixPercent = 70.0f + 3.0f * k;
+        t.seed = 1000u + static_cast<uint32_t>(k) * 77u;
+        tasks.push_back(std::move(t));
+    }
+    std::vector<FloatImage> expected;
+    for (const Task& t : tasks) {
+        RenderContext ctx = makeCtx(w, h, 32);
+        ctx.randomSeed = t.seed;
+        expected.push_back(renderIrisFrame(t.input, {&t.depth}, t.p, ctx));
+    }
+
+    detail::setThreadCountOverride(0);  // all concurrent callers use auto budget -> saturate pool
+    for (int round = 0; round < 3; ++round) {
+        std::vector<int> order(tasks.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = static_cast<int>(i);
+        std::mt19937 rng(42u + static_cast<uint32_t>(round));
+        std::shuffle(order.begin(), order.end(), rng);
+        std::vector<FloatImage> got(order.size());
+        std::atomic<size_t> nextIdx{0};
+        std::vector<std::thread> hostThreads;
+        for (int t = 0; t < 6; ++t) {
+            hostThreads.emplace_back([&]() {
+                for (;;) {
+                    const size_t slot = nextIdx.fetch_add(1);
+                    if (slot >= order.size()) break;
+                    const Task& tk = tasks[static_cast<size_t>(order[slot])];
+                    RenderContext ctx = makeCtx(w, h, 32);
+                    ctx.randomSeed = tk.seed;
+                    got[slot] = renderIrisFrame(tk.input, {&tk.depth}, tk.p, ctx);
+                }
+            });
+        }
+        for (std::thread& th : hostThreads) th.join();
+        for (size_t i = 0; i < order.size(); ++i) {
+            CHECK(sameBits(got[i], expected[static_cast<size_t>(order[i])]));
+        }
+    }
+
+    // Saturation + nested parallelForChunks + exact once-only chunk coverage.
+    {
+        const int count = 517;
+        std::vector<int> visits(static_cast<size_t>(count), 0);
+        std::atomic<int> nestedCalls{0};
+        std::vector<std::thread> callers;
+        std::mutex visitMu;
+        for (int c = 0; c < 8; ++c) {
+            callers.emplace_back([&]() {
+                detail::parallelForChunks(count, 8, [&](int b, int e) {
+                    // Nested call from inside an executing job must run inline, never deadlock.
+                    detail::parallelForChunks(32, 4, [&](int b2, int e2) {
+                        (void)b2; (void)e2;
+                        nestedCalls.fetch_add(1, std::memory_order_relaxed);
+                    });
+                    std::lock_guard<std::mutex> lk(visitMu);
+                    for (int i = b; i < e; ++i) visits[static_cast<size_t>(i)]++;
+                });
+            });
+        }
+        for (std::thread& th : callers) th.join();
+        CHECK(nestedCalls.load() > 0);
+        bool allOnce = true;
+        for (int v : visits) if (v != 8) allOnce = false;  // 8 outer callers, each covers [0,count)
+        CHECK(allOnce);
+    }
+
+    // First exception rethrown on caller after all leased spans finish; pool reusable afterwards.
+    {
+        std::atomic<int> activeSpans{0};
+        std::atomic<int> completedChunks{0};
+        bool caught = false;
+        try {
+            detail::parallelForChunks(256, 8, [&](int b, int e) {
+                (void)e;
+                activeSpans.fetch_add(1, std::memory_order_acq_rel);
+                if (b == 64) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    activeSpans.fetch_sub(1, std::memory_order_acq_rel);
+                    throw std::runtime_error("squad-a executor test throw");
+                }
+                if (b == 0) {
+                    activeSpans.fetch_sub(1, std::memory_order_acq_rel);
+                    throw std::runtime_error("earlier span");
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                completedChunks.fetch_add(1, std::memory_order_relaxed);
+                activeSpans.fetch_sub(1, std::memory_order_acq_rel);
+            });
+        } catch (const std::runtime_error& err) {
+            caught = true;
+            CHECK(std::string(err.what()).find("earlier span") != std::string::npos ||
+                  std::string(err.what()).find("squad-a executor test throw") != std::string::npos);
+        }
+        CHECK(caught);
+        CHECK(activeSpans.load() == 0);
+        CHECK(completedChunks.load() > 0);
+        // Inline path (threads=1) exception propagation too.
+        bool caughtInline = false;
+        try {
+            detail::parallelForChunks(16, 1, [&](int b, int e) {
+                (void)e;
+                if (b <= 3 && 3 < e) throw std::runtime_error("inline throw");
+            });
+        } catch (const std::runtime_error&) {
+            caughtInline = true;
+        }
+        CHECK(caughtInline);
+        std::atomic<int> after{0};
+        detail::parallelForChunks(64, 4, [&](int b, int e) {
+            after.fetch_add(e - b, std::memory_order_relaxed);
+        });
+        CHECK(after.load() == 64);
+    }
+
+    // Disjoint monotonic stage timings and residual sum <= elapsedMs.
+    {
+        RenderStats s;
+        s.depthMs = s.pupilMs = s.gatherMs = s.finishMs = 77.0;
+        renderIrisFrame(tasks[0].input, {&tasks[0].depth}, tasks[0].p, makeCtx(w, h, 32), &s);
+        CHECK(s.depthMs >= 0.0 && s.pupilMs >= 0.0 && s.gatherMs >= 0.0 && s.finishMs >= 0.0);
+        const double sum = s.depthMs + s.pupilMs + s.gatherMs + s.finishMs;
+        CHECK(sum <= s.elapsedMs + 1e-6);
+        CHECK(s.samplesUsed == 32);
+    }
+}
+
 int main() {
+    testZeroBlurPostStagesAndBypassStats();
+    testUniformDispatchGuardExactness();
+    testBitIdentity1_4_8_AutoNoWorkerAndTails();
+    testConcurrentShuffledAndExecutorGuarantees();
     testThreadCountsAndAlpha();
     testZeroBlurIdentity();
     testInFocusVsOutOfFocusPointLights();

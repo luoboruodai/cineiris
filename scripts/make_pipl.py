@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Generate and verify the CineIris (电影光学景深) After Effects PiPL binary resource.
+"""Generate and verify the KinoLens (电影光学镜头) After Effects PiPL binary resource.
 
-Parses ALI_NAME ("CineIris 电影光学景深"), ALI_CATEGORY ("CineIris"),
-ALI_ENTRY ("EffectMain"), ALI_MATCH ("CineIris_OpticalDoF"), ALI_VERSION
-(0x00080600), ALI_FLAGS, and ALI_FLAGS2 from src/ae/ali_iris_identity.h (the
+Parses ALI_NAME ("KinoLens 电影光学镜头"), ALI_CATEGORY ("KinoLens"),
+ALI_ENTRY ("EffectMain"), ALI_MATCH ("KinoLens_CinemaLens"), ALI_VERSION
+(0x00100600), ALI_FLAGS, and ALI_FLAGS2 from src/ae/ali_iris_identity.h (the
 macro prefix and filename are intentionally retained for the AE bridge), encodes
 ALI_NAME as UTF-8 (preserving Chinese characters) and CATEGORY/ENTRY/MATCH as
 ASCII, builds the exact 8BIM PiPL byte stream, and optionally verifies
@@ -395,10 +395,11 @@ def verify_rsrc(path: Path, expected: bytes) -> int:
 
 
 def default_identity_header(repo_root: Path) -> Path:
-    env_override = os.environ.get("CINEIRIS_IDENTITY_HEADER") or os.environ.get("ALI_IDENTITY_HEADER")
+    env_override = (os.environ.get("KINOLENS_IDENTITY_HEADER") or os.environ.get("CINEIRIS_IDENTITY_HEADER")
+                    or os.environ.get("ALI_IDENTITY_HEADER"))
     if env_override:
         return Path(env_override)
-    branded = repo_root / "src" / "ae" / "cineiris_identity.h"
+    branded = repo_root / "src" / "ae" / "kinolens_identity.h"
     if branded.is_file():
         return branded
     return repo_root / "src" / "ae" / "ali_iris_identity.h"
@@ -407,9 +408,9 @@ def default_identity_header(repo_root: Path) -> Path:
 def main() -> int:
     script_dir = Path(__file__).resolve().parent
     default_identity = default_identity_header(script_dir.parent)
-    parser = argparse.ArgumentParser(description="Generate and verify the CineIris AE PiPL resource from the identity header")
+    parser = argparse.ArgumentParser(description="Generate and verify the KinoLens AE PiPL resource from the identity header")
     parser.add_argument("--identity", type=Path, default=default_identity,
-                        help="Path to identity header (default: src/ae/ali_iris_identity.h or $CINEIRIS_IDENTITY_HEADER)")
+                        help="Path to identity header (default: src/ae/ali_iris_identity.h or $KINOLENS_IDENTITY_HEADER)")
     parser.add_argument("--sdk-headers", type=Path, required=True, help="Path to AE SDK Headers directory")
     parser.add_argument("--out", type=Path, required=True, help="Output .pipl binary path")
     parser.add_argument("--verify-rsrc", type=Path, help="Optional Rez .rsrc file to verify byte-for-byte")

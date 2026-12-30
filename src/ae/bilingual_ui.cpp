@@ -1,4 +1,4 @@
-// CineIris for After Effects — Trilingual Effect Controls UI & Dynamic Graying
+// KinoLens for After Effects — Trilingual Effect Controls UI & Dynamic Graying
 #include "ae/bilingual_ui.h"
 
 #include <cstring>
@@ -33,6 +33,8 @@ constexpr bool isGroupEndParam(aliris::ParamID id) {
         case aliris::PARAM_GRP_BREATHING_END:
         case aliris::PARAM_GRP_FINISH_END:
         case aliris::PARAM_GRP_QUALITY_END:
+        case aliris::PARAM_GRP_OPTICS_END:
+        case aliris::PARAM_GRP_FILM_END:
             return true;
         default:
             return false;
@@ -117,6 +119,30 @@ constexpr TrilingualName kParamNames[aliris::PARAM_COUNT] = {
     {"显示模式 / Display", "显示模式", "Display Mode"},               // 65 PARAM_DISPLAY_MODE
     {"效果混合 / Mix %", "效果混合", "Mix %"},                        // 66 PARAM_MIX
     {"", "", ""},                                                    // 67 PARAM_GRP_QUALITY_END
+    // Group 7: Cinema Optics (names verbatim from work/v2_architecture.md appendix)
+    {"电影光学 / Cinema Optics", "电影光学", "Cinema Optics"},        // 68 PARAM_GRP_OPTICS_START
+    {"光瞳分布 / Pupil Profile", "光瞳分布", "Pupil Profile"},        // 69 PARAM_PUPIL_PROFILE
+    {"横向光芒 / Streak", "横向光芒", "Streak Amount"},              // 70 PARAM_STREAK_AMOUNT
+    {"光芒长度 / Length", "光芒长度", "Streak Length"},              // 71 PARAM_STREAK_LENGTH
+    {"镜片鬼影 / Ghosts", "镜片鬼影", "Ghost Amount"},               // 72 PARAM_GHOST_AMOUNT
+    {"雾状眩光 / Veil", "雾状眩光", "Veiling Glare"},                // 73 PARAM_VEIL_AMOUNT
+    {"眩光阈值 / Threshold", "眩光阈值", "Flare Threshold"},         // 74 PARAM_FLARE_THRESHOLD
+    {"镀膜颜色 / Coating", "镀膜颜色", "Coating Tint"},              // 75 PARAM_COATING_TINT
+    {"暗角档数 / Vignette", "暗角档数", "Vignette (EV)"},            // 76 PARAM_VIGNETTE_STOPS
+    {"", "", ""},                                                    // 77 PARAM_GRP_OPTICS_END
+    // Group 8: Film & Framing
+    {"胶片与画幅 / Film & Frame", "胶片与画幅", "Film & Framing"},    // 78 PARAM_GRP_FILM_START
+    {"胶片光晕 / Halation", "胶片光晕", "Halation"},                 // 79 PARAM_HALATION_AMOUNT
+    {"光晕半径 / Halo Radius", "光晕半径", "Halo Radius (px)"},      // 80 PARAM_HALATION_RADIUS
+    {"胶片颗粒 / Grain", "胶片颗粒", "Grain Amount"},                // 81 PARAM_GRAIN_AMOUNT
+    {"颗粒大小 / Grain Size", "颗粒大小", "Grain Size (px)"},        // 82 PARAM_GRAIN_SIZE
+    {"颗粒色度 / Chroma", "颗粒色度", "Grain Chroma"},               // 83 PARAM_GRAIN_CHROMA
+    {"颗粒种子 / Seed", "颗粒种子", "Grain Seed"},                   // 84 PARAM_GRAIN_SEED
+    {"高光压缩 / Rolloff", "高光压缩", "Highlight Rolloff"},         // 85 PARAM_ROLLOFF
+    {"黑场基准 / Black Point", "黑场基准", "Black Point"},           // 86 PARAM_BLACK_POINT
+    {"画幅遮幅 / Letterbox", "画幅遮幅", "Letterbox"},               // 87 PARAM_BARS_ASPECT
+    {"自定宽高比 / Aspect", "自定宽高比", "Custom Aspect"},          // 88 PARAM_CUSTOM_ASPECT
+    {"", "", ""},                                                    // 89 PARAM_GRP_FILM_END
 };
 
 constexpr size_t cstrLen(const char* s) {
@@ -221,7 +247,7 @@ constexpr bool tableIsCompleteAndFits() {
     return true;
 }
 
-// Every named parameter (including the 6 group topics) must have a unique label within
+// Every named parameter (including the 8 group topics) must have a unique label within
 // each UI language so no two controls in Effect Controls ever collide.
 constexpr bool tableHasUniqueNames() {
     for (int langIdx = 0; langIdx < 3; ++langIdx) {
@@ -258,6 +284,20 @@ static_assert(cstrEq(kParamNames[aliris::PARAM_GRP_FINISH_START].english, "Bokeh
 static_assert(cstrEq(kParamNames[aliris::PARAM_BLOOM_WARMTH].english, "Bloom Warmth"), "table misaligned");
 static_assert(cstrEq(kParamNames[aliris::PARAM_GRP_QUALITY_START].english, "Quality & Display"), "table misaligned");
 static_assert(cstrEq(kParamNames[aliris::PARAM_MIX].english, "Mix %"), "table misaligned");
+static_assert(cstrEq(kParamNames[aliris::PARAM_GRP_OPTICS_START].english, "Cinema Optics"), "table misaligned");
+static_assert(cstrEq(kParamNames[aliris::PARAM_PUPIL_PROFILE].bilingual, "光瞳分布 / Pupil Profile"), "table misaligned");
+static_assert(cstrEq(kParamNames[aliris::PARAM_STREAK_AMOUNT].english, "Streak Amount"), "table misaligned");
+static_assert(cstrEq(kParamNames[aliris::PARAM_VEIL_AMOUNT].english, "Veiling Glare"), "table misaligned");
+static_assert(cstrEq(kParamNames[aliris::PARAM_COATING_TINT].chinese, "镀膜颜色"), "table misaligned");
+static_assert(cstrEq(kParamNames[aliris::PARAM_VIGNETTE_STOPS].bilingual, "暗角档数 / Vignette"), "table misaligned");
+static_assert(cstrEq(kParamNames[aliris::PARAM_GRP_FILM_START].bilingual, "胶片与画幅 / Film & Frame"), "table misaligned");
+static_assert(cstrEq(kParamNames[aliris::PARAM_HALATION_RADIUS].english, "Halo Radius (px)"), "table misaligned");
+static_assert(cstrEq(kParamNames[aliris::PARAM_GRAIN_AMOUNT].bilingual, "胶片颗粒 / Grain"), "table misaligned");
+static_assert(cstrEq(kParamNames[aliris::PARAM_BARS_ASPECT].english, "Letterbox"), "table misaligned");
+static_assert(cstrEq(kParamNames[aliris::PARAM_CUSTOM_ASPECT].chinese, "自定宽高比"), "table misaligned");
+
+static_assert(cstrLen(kParamNames[aliris::PARAM_GRP_OPTICS_START].bilingual) == 28, "appendix byte count");
+static_assert(cstrLen(kParamNames[aliris::PARAM_GRP_FILM_START].bilingual) == 30, "appendix byte count");
 
 }  // namespace
 
@@ -307,6 +347,11 @@ const char* getParamName(aliris::ParamID id, aliris::UILanguage lang) {
 // grayed out only when changing it cannot affect the rendered frame.
 bool isParamDisabled(aliris::ParamID id, const aliris::IrisParams& params) {
     const bool isLinearMeters = (params.depthMode == aliris::DepthMode::LinearMeters);
+    const bool isBeauty = (params.displayMode == aliris::DisplayMode::Beauty);
+    // Appendix L: any of IDs 70, 72, 73 positive. Written with `>` so NaN never enables.
+    const bool flareDriversPositive = (params.streakAmount > 0.0f ||
+                                       params.ghostAmount > 0.0f ||
+                                       params.veilAmount > 0.0f);
     switch (id) {
         // Only DEPTH_LAYER needs an External Layer source. DEPTH_MODE stays enabled for every
         // source: NegativeZ inverts any source (depth_focus.cpp) and LinearMeters switches the
@@ -356,6 +401,45 @@ bool isParamDisabled(aliris::ParamID id, const aliris::IrisParams& params) {
         case aliris::PARAM_BLOOM_THRESHOLD:
         case aliris::PARAM_BLOOM_WARMTH:
             return !(params.bloomAmount > 0.001f);
+
+        // ---- Group 7 & 8 appendix Enabled column ----
+        // Every new value control also requires Beauty display mode; topics 68/78 stay
+        // navigable in every display mode. NaN drivers never enable a dependent control.
+        case aliris::PARAM_PUPIL_PROFILE:
+            return !isBeauty || !(params.blurRadiusPx > 0.01f);
+
+        case aliris::PARAM_STREAK_AMOUNT:
+        case aliris::PARAM_GHOST_AMOUNT:
+        case aliris::PARAM_VEIL_AMOUNT:
+        case aliris::PARAM_VIGNETTE_STOPS:
+            return !isBeauty;
+
+        case aliris::PARAM_STREAK_LENGTH:
+            return !isBeauty || !(params.streakAmount > 0.0f);
+
+        case aliris::PARAM_FLARE_THRESHOLD:
+        case aliris::PARAM_COATING_TINT:
+            return !isBeauty || !flareDriversPositive;
+
+        case aliris::PARAM_HALATION_AMOUNT:
+            return !isBeauty;
+
+        case aliris::PARAM_HALATION_RADIUS:
+            return !isBeauty || !(params.halationAmount > 0.0f);
+
+        case aliris::PARAM_GRAIN_AMOUNT:
+        case aliris::PARAM_ROLLOFF:
+        case aliris::PARAM_BLACK_POINT:
+        case aliris::PARAM_BARS_ASPECT:
+            return !isBeauty;
+
+        case aliris::PARAM_GRAIN_SIZE:
+        case aliris::PARAM_GRAIN_CHROMA:
+        case aliris::PARAM_GRAIN_SEED:
+            return !isBeauty || !(params.grainAmount > 0.0f);
+
+        case aliris::PARAM_CUSTOM_ASPECT:
+            return !isBeauty || params.barsAspect != aliris::BarsAspect::Custom;
 
         default:
             return false;

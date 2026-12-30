@@ -1,7 +1,8 @@
 #pragma once
-// CineIris for After Effects — Parameter Registration & Reading (Seat 7: ae-bridge)
-// Registers ALL 67 effect parameters (PARAM_UI_LANGUAGE .. PARAM_GRP_QUALITY_END) in exact
-// ParamID order from core/iris_param_spec.h, and reads them back into aliris::IrisParams.
+// KinoLens for After Effects — Parameter Registration & Reading (Seat 7: ae-bridge)
+// Registers ALL 89 explicit parameters (PARAM_UI_LANGUAGE=1 .. PARAM_GRP_FILM_END=89; ID 0
+// is the implicit input) in exact ParamID order from core/iris_param_spec.h, and reads
+// them back into aliris::IrisParams.
 
 #include <algorithm>
 #include <cmath>
@@ -101,15 +102,17 @@ struct PopupSpec {
     const char* choices;
 };
 
-// Single source of truth for all 7 popup registrations and their 1-based read-back bounds.
+// Single source of truth for all 9 popup registrations and their 1-based read-back bounds.
 inline constexpr PopupSpec kPopupSpecs[] = {
     {aliris::PARAM_UI_LANGUAGE, 3, aliris::popup_choices::kUILanguage},
-    {aliris::PARAM_LENS_PRESET, 5, aliris::popup_choices::kLensPreset},
+    {aliris::PARAM_LENS_PRESET, 6, aliris::popup_choices::kLensPreset},
     {aliris::PARAM_DEPTH_SOURCE, 5, aliris::popup_choices::kDepthSource},
     {aliris::PARAM_DEPTH_MODE, 4, aliris::popup_choices::kDepthMode},
     {aliris::PARAM_APERTURE_SHAPE, 7, aliris::popup_choices::kApertureShape},
     {aliris::PARAM_QUALITY, 4, aliris::popup_choices::kQuality},
     {aliris::PARAM_DISPLAY_MODE, 4, aliris::popup_choices::kDisplayMode},
+    {aliris::PARAM_PUPIL_PROFILE, 3, aliris::popup_choices::kPupilProfile},
+    {aliris::PARAM_BARS_ASPECT, 6, aliris::popup_choices::kBarsAspect},
 };
 
 inline constexpr size_t kPopupSpecCount = sizeof(kPopupSpecs) / sizeof(kPopupSpecs[0]);
@@ -177,7 +180,9 @@ namespace aliris_ae {
 static_assert(aliris::PARAM_INPUT == 0, "ParamID contract mismatch");
 static_assert(aliris::PARAM_UI_LANGUAGE == 1, "ParamID contract mismatch");
 static_assert(aliris::PARAM_GRP_QUALITY_END == 67, "ParamID contract mismatch");
-static_assert(aliris::PARAM_COUNT == 68, "ParamID contract mismatch");
+static_assert(aliris::PARAM_GRP_OPTICS_START == 68, "ParamID contract mismatch");
+static_assert(aliris::PARAM_GRP_FILM_END == 89, "ParamID contract mismatch");
+static_assert(aliris::PARAM_COUNT == 90, "ParamID contract mismatch");
 
 // Safe, UTF-8-boundary-aware name copy used by all PF_ADD_* macros below.
 // Overrides the SDK PF_STRCPY (which dereferences in_data->utils->ansi.strcpy and can overflow
@@ -228,7 +233,7 @@ inline float pixelAspect(const PF_InData* in_data) {
 
 namespace aliris_ae {
 
-// Registers all 67 parameters (PARAM_UI_LANGUAGE=1 .. PARAM_GRP_QUALITY_END=67) in exact order.
+// Registers all 89 explicit parameters (PARAM_UI_LANGUAGE=1 .. PARAM_GRP_FILM_END=89) in exact order.
 // NOTE: PF_ADD_* macros require local variables named `in_data` and `def` and `return` on error.
 inline PF_Err registerIrisParams(PF_InData* in_data, PF_OutData* out_data) {
     if (!in_data || !out_data || !in_data->inter.add_param) {
@@ -279,7 +284,7 @@ inline PF_Err registerIrisParams(PF_InData* in_data, PF_OutData* out_data) {
                          aliris::PARAM_RACK_FOCUS);
 
     PF_ADD_FLOAT_SLIDERX(bilingualParamName(aliris::PARAM_BLUR_RADIUS), 0.0, 500.0, 0.0, 150.0,
-                         defaults.blurRadiusPx, 1, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE,
+                         defaults.blurRadiusPx, 1, PF_ValueDisplayFlag_NONE, PF_ParamFlag_SUPERVISE,
                          aliris::PARAM_BLUR_RADIUS);
 
     PF_ADD_FLOAT_SLIDERX(bilingualParamName(aliris::PARAM_FOCUS_BAND), 0.0, 1.0, 0.0, 0.5,
@@ -509,7 +514,7 @@ inline PF_Err registerIrisParams(PF_InData* in_data, PF_OutData* out_data) {
                   static_cast<A_short>(popupChoiceCount(aliris::PARAM_DISPLAY_MODE)),
                   static_cast<A_short>(defaults.displayMode),
                   const_cast<char*>(aliris::popup_choices::kDisplayMode),
-                  PF_ParamFlag_NONE, aliris::PARAM_DISPLAY_MODE);
+                  PF_ParamFlag_SUPERVISE, aliris::PARAM_DISPLAY_MODE);
 
     PF_ADD_FLOAT_SLIDERX(bilingualParamName(aliris::PARAM_MIX), 0.0, 100.0, 0.0, 100.0,
                          defaults.mixPercent, 1, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE,
@@ -517,6 +522,98 @@ inline PF_Err registerIrisParams(PF_InData* in_data, PF_OutData* out_data) {
 
     AEFX_CLR_STRUCT(def);
     PF_END_TOPIC(aliris::PARAM_GRP_QUALITY_END);
+
+    // ---- Group 7: Cinema Optics (68..77) ----
+    // Float precision per frozen appendix: 3 decimals generally, 1 for radii, 4 for grain amount.
+    // Active UI drivers (70, 72, 73) use PF_ParamFlag_SUPERVISE so dependent knobs gray out live.
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_TOPIC(bilingualParamName(aliris::PARAM_GRP_OPTICS_START), aliris::PARAM_GRP_OPTICS_START);
+
+    PF_ADD_POPUPX(bilingualParamName(aliris::PARAM_PUPIL_PROFILE),
+                  static_cast<A_short>(popupChoiceCount(aliris::PARAM_PUPIL_PROFILE)),
+                  static_cast<A_short>(defaults.pupilProfile),
+                  const_cast<char*>(aliris::popup_choices::kPupilProfile),
+                  PF_ParamFlag_NONE, aliris::PARAM_PUPIL_PROFILE);
+
+    PF_ADD_FLOAT_SLIDERX(bilingualParamName(aliris::PARAM_STREAK_AMOUNT), 0.0, 2.0, 0.0, 2.0,
+                         defaults.streakAmount, 3, PF_ValueDisplayFlag_NONE, PF_ParamFlag_SUPERVISE,
+                         aliris::PARAM_STREAK_AMOUNT);
+
+    PF_ADD_FLOAT_SLIDERX(bilingualParamName(aliris::PARAM_STREAK_LENGTH), 0.01, 0.50, 0.01, 0.50,
+                         defaults.streakLength, 3, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE,
+                         aliris::PARAM_STREAK_LENGTH);
+
+    PF_ADD_FLOAT_SLIDERX(bilingualParamName(aliris::PARAM_GHOST_AMOUNT), 0.0, 1.0, 0.0, 1.0,
+                         defaults.ghostAmount, 3, PF_ValueDisplayFlag_NONE, PF_ParamFlag_SUPERVISE,
+                         aliris::PARAM_GHOST_AMOUNT);
+
+    PF_ADD_FLOAT_SLIDERX(bilingualParamName(aliris::PARAM_VEIL_AMOUNT), 0.0, 1.0, 0.0, 1.0,
+                         defaults.veilAmount, 3, PF_ValueDisplayFlag_NONE, PF_ParamFlag_SUPERVISE,
+                         aliris::PARAM_VEIL_AMOUNT);
+
+    PF_ADD_FLOAT_SLIDERX(bilingualParamName(aliris::PARAM_FLARE_THRESHOLD), 0.0, 8.0, 0.0, 8.0,
+                         defaults.flareThreshold, 3, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE,
+                         aliris::PARAM_FLARE_THRESHOLD);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_COLOR(bilingualParamName(aliris::PARAM_COATING_TINT), 128, 191, 255,
+                 aliris::PARAM_COATING_TINT);
+
+    PF_ADD_FLOAT_SLIDERX(bilingualParamName(aliris::PARAM_VIGNETTE_STOPS), 0.0, 4.0, 0.0, 4.0,
+                         defaults.vignetteStops, 3, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE,
+                         aliris::PARAM_VIGNETTE_STOPS);
+
+    AEFX_CLR_STRUCT(def);
+    PF_END_TOPIC(aliris::PARAM_GRP_OPTICS_END);
+
+    // ---- Group 8: Film & Framing (78..89) ----
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_TOPIC(bilingualParamName(aliris::PARAM_GRP_FILM_START), aliris::PARAM_GRP_FILM_START);
+
+    PF_ADD_FLOAT_SLIDERX(bilingualParamName(aliris::PARAM_HALATION_AMOUNT), 0.0, 1.0, 0.0, 1.0,
+                         defaults.halationAmount, 3, PF_ValueDisplayFlag_NONE, PF_ParamFlag_SUPERVISE,
+                         aliris::PARAM_HALATION_AMOUNT);
+
+    PF_ADD_FLOAT_SLIDERX(bilingualParamName(aliris::PARAM_HALATION_RADIUS), 1.0, 64.0, 1.0, 64.0,
+                         defaults.halationRadiusPx, 1, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE,
+                         aliris::PARAM_HALATION_RADIUS);
+
+    PF_ADD_FLOAT_SLIDERX(bilingualParamName(aliris::PARAM_GRAIN_AMOUNT), 0.0, 0.2, 0.0, 0.2,
+                         defaults.grainAmount, 4, PF_ValueDisplayFlag_NONE, PF_ParamFlag_SUPERVISE,
+                         aliris::PARAM_GRAIN_AMOUNT);
+
+    PF_ADD_FLOAT_SLIDERX(bilingualParamName(aliris::PARAM_GRAIN_SIZE), 1.0, 8.0, 1.0, 8.0,
+                         defaults.grainSizePx, 1, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE,
+                         aliris::PARAM_GRAIN_SIZE);
+
+    PF_ADD_FLOAT_SLIDERX(bilingualParamName(aliris::PARAM_GRAIN_CHROMA), 0.0, 1.0, 0.0, 1.0,
+                         defaults.grainChroma, 3, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE,
+                         aliris::PARAM_GRAIN_CHROMA);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_SLIDER(bilingualParamName(aliris::PARAM_GRAIN_SEED), 0, 65535, 0, 65535,
+                  defaults.grainSeed, aliris::PARAM_GRAIN_SEED);
+
+    PF_ADD_FLOAT_SLIDERX(bilingualParamName(aliris::PARAM_ROLLOFF), 0.0, 1.0, 0.0, 1.0,
+                         defaults.rolloff, 3, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE,
+                         aliris::PARAM_ROLLOFF);
+
+    PF_ADD_FLOAT_SLIDERX(bilingualParamName(aliris::PARAM_BLACK_POINT), -0.1, 0.1, -0.1, 0.1,
+                         defaults.blackPoint, 3, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE,
+                         aliris::PARAM_BLACK_POINT);
+
+    PF_ADD_POPUPX(bilingualParamName(aliris::PARAM_BARS_ASPECT),
+                  static_cast<A_short>(popupChoiceCount(aliris::PARAM_BARS_ASPECT)),
+                  static_cast<A_short>(defaults.barsAspect),
+                  const_cast<char*>(aliris::popup_choices::kBarsAspect),
+                  PF_ParamFlag_SUPERVISE, aliris::PARAM_BARS_ASPECT);
+
+    PF_ADD_FLOAT_SLIDERX(bilingualParamName(aliris::PARAM_CUSTOM_ASPECT), 1.0, 4.0, 1.0, 4.0,
+                         defaults.customAspect, 2, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE,
+                         aliris::PARAM_CUSTOM_ASPECT);
+
+    AEFX_CLR_STRUCT(def);
+    PF_END_TOPIC(aliris::PARAM_GRP_FILM_END);
 
     if (out_data) {
         out_data->num_params = aliris::PARAM_COUNT;
@@ -703,6 +800,35 @@ inline aliris::IrisParams readIrisParamsFromAE(PF_InData* in_data, PF_ParamDef* 
     popup(aliris::PARAM_DISPLAY_MODE, p.displayMode);
     flt(aliris::PARAM_MIX, p.mixPercent, 0.0f, 100.0f);
 
+    // Cinema Optics (68..76; 68 is topic and 77 is group end)
+    popup(aliris::PARAM_PUPIL_PROFILE, p.pupilProfile);
+    flt(aliris::PARAM_STREAK_AMOUNT, p.streakAmount, 0.0f, 2.0f);
+    flt(aliris::PARAM_STREAK_LENGTH, p.streakLength, 0.01f, 0.50f);
+    flt(aliris::PARAM_GHOST_AMOUNT, p.ghostAmount, 0.0f, 1.0f);
+    flt(aliris::PARAM_VEIL_AMOUNT, p.veilAmount, 0.0f, 1.0f);
+    flt(aliris::PARAM_FLARE_THRESHOLD, p.flareThreshold, 0.0f, 8.0f);
+    withParam(in_data, params, aliris::PARAM_COATING_TINT, [&](const PF_ParamDef& d) {
+        p.coatingTint = aliris::Color3{static_cast<float>(d.u.cd.value.red) / 255.0f,
+                                       static_cast<float>(d.u.cd.value.green) / 255.0f,
+                                       static_cast<float>(d.u.cd.value.blue) / 255.0f};
+    });
+    flt(aliris::PARAM_VIGNETTE_STOPS, p.vignetteStops, 0.0f, 4.0f);
+
+    // Film & Framing (79..88; 78 is topic and 89 is group end). Pixel controls 80 and 82
+    // scale once by downsample X like blurRadiusPx (ID 9), with a 0.25 buffer-px floor.
+    flt(aliris::PARAM_HALATION_AMOUNT, p.halationAmount, 0.0f, 1.0f);
+    flt(aliris::PARAM_HALATION_RADIUS, p.halationRadiusPx, 1.0f, 64.0f);
+    p.halationRadiusPx = scalePixelParam(p.halationRadiusPx, dsx, 0.25f, 4096.0f);
+    flt(aliris::PARAM_GRAIN_AMOUNT, p.grainAmount, 0.0f, 0.2f);
+    flt(aliris::PARAM_GRAIN_SIZE, p.grainSizePx, 1.0f, 8.0f);
+    p.grainSizePx = scalePixelParam(p.grainSizePx, dsx, 0.25f, 4096.0f);
+    flt(aliris::PARAM_GRAIN_CHROMA, p.grainChroma, 0.0f, 1.0f);
+    intSlider(aliris::PARAM_GRAIN_SEED, p.grainSeed, 0, 65535);
+    flt(aliris::PARAM_ROLLOFF, p.rolloff, 0.0f, 1.0f);
+    flt(aliris::PARAM_BLACK_POINT, p.blackPoint, -0.1f, 0.1f);
+    popup(aliris::PARAM_BARS_ASPECT, p.barsAspect);
+    flt(aliris::PARAM_CUSTOM_ASPECT, p.customAspect, 1.0f, 4.0f);
+
     return p;
 }
 
@@ -730,6 +856,19 @@ inline void writeLensPresetToAEParams(PF_ParamDef* params[], const aliris::IrisP
         d->u.pd.value = v;
         d->uu.change_flags |= PF_ChangeFlag_CHANGED_VALUE;
     };
+    auto setColor = [&](aliris::ParamID id, const aliris::Color3& col) {
+        PF_ParamDef* c = params[static_cast<int>(id)];
+        if (!c) return;
+        auto to8 = [](float v) -> A_u_char {
+            const float s = std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) * 255.0f : 0.0f;
+            return static_cast<A_u_char>(std::clamp<long>(std::lround(s), 0L, 255L));
+        };
+        c->u.cd.value.alpha = 255;
+        c->u.cd.value.red = to8(col.r);
+        c->u.cd.value.green = to8(col.g);
+        c->u.cd.value.blue = to8(col.b);
+        c->uu.change_flags |= PF_ChangeFlag_CHANGED_VALUE;
+    };
 
     setFloat(aliris::PARAM_BLUR_RADIUS, p.blurRadiusPx);
     setPopup(aliris::PARAM_APERTURE_SHAPE, static_cast<A_short>(p.apertureShape));
@@ -745,18 +884,17 @@ inline void writeLensPresetToAEParams(PF_ParamDef* params[], const aliris::IrisP
     setFloat(aliris::PARAM_ONION_RINGS, p.onionRings);
     setFloat(aliris::PARAM_DEAKINIZER, p.deakinizer);
     setFloat(aliris::PARAM_BREATHING_AMOUNT, p.breathingAmount);
+    setColor(aliris::PARAM_ARCS_COLOR, p.arcsColor);
 
-    if (PF_ParamDef* c = params[static_cast<int>(aliris::PARAM_ARCS_COLOR)]) {
-        auto to8 = [](float v) -> A_u_char {
-            const float s = std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) * 255.0f : 0.0f;
-            return static_cast<A_u_char>(std::clamp<long>(std::lround(s), 0L, 255L));
-        };
-        c->u.cd.value.alpha = 255;
-        c->u.cd.value.red = to8(p.arcsColor.r);
-        c->u.cd.value.green = to8(p.arcsColor.g);
-        c->u.cd.value.blue = to8(p.arcsColor.b);
-        c->uu.change_flags |= PF_ChangeFlag_CHANGED_VALUE;
-    }
+    // Cinema Optics IDs 69..76 written by lens presets (CinemaScope values or v2 defaults).
+    setPopup(aliris::PARAM_PUPIL_PROFILE, static_cast<A_short>(p.pupilProfile));
+    setFloat(aliris::PARAM_STREAK_AMOUNT, p.streakAmount);
+    setFloat(aliris::PARAM_STREAK_LENGTH, p.streakLength);
+    setFloat(aliris::PARAM_GHOST_AMOUNT, p.ghostAmount);
+    setFloat(aliris::PARAM_VEIL_AMOUNT, p.veilAmount);
+    setFloat(aliris::PARAM_FLARE_THRESHOLD, p.flareThreshold);
+    setColor(aliris::PARAM_COATING_TINT, p.coatingTint);
+    setFloat(aliris::PARAM_VIGNETTE_STOPS, p.vignetteStops);
 }
 
 // Neighborhood radius (in current buffer pixels) needed around the SmartFX output request rect.

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Package a verified CineIris macOS universal .plugin bundle into a reproducible release zip.
+"""Package a verified KinoLens macOS universal .plugin bundle into a reproducible release zip.
 
-Defaults: --name CineIris, --bundle CineIris.plugin, --version 1.0.0 (from CMakeLists.txt),
---display-name "CineIris 电影光学景深".
+Defaults: --name KinoLens, --bundle KinoLens.plugin, --version 2.0.0 (from CMakeLists.txt),
+--display-name "KinoLens 电影光学镜头".
 
 Pre-flight gates (all must pass, or packaging aborts):
   1. python3 scripts/verify_bundle.py --bundle <bundle>
@@ -10,12 +10,12 @@ Pre-flight gates (all must pass, or packaging aborts):
   3. Privacy guard (staged tree + final zip entries)
 
 Produces inside --out-dir:
-  CineIris-v1.0.0-macOS-universal/            staged release folder
-    CineIris.plugin/                          verified universal AE plug-in
+  KinoLens-v2.0.0-macOS-universal/            staged release folder
+    KinoLens.plugin/                          verified universal AE plug-in
     INSTALL.txt                               concise bilingual (EN + 简体中文) install guide
     install_macos.sh                          optional one-command MediaCore installer
     LICENSE                                   MIT license
-  CineIris-v1.0.0-macOS-universal.zip         deterministic, sorted, fixed-timestamp zip
+  KinoLens-v2.0.0-macOS-universal.zip         deterministic, sorted, fixed-timestamp zip
   SHA256SUMS.txt                              LF-terminated, `shasum -a 256 -c` compatible
 
 Privacy guard rule
@@ -56,9 +56,9 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
 
-DEFAULT_NAME = "CineIris"
-DEFAULT_VERSION = "1.0.0"
-DEFAULT_DISPLAY_NAME = "CineIris 电影光学景深"
+DEFAULT_NAME = "KinoLens"
+DEFAULT_VERSION = "2.0.0"
+DEFAULT_DISPLAY_NAME = "KinoLens 电影光学镜头"
 
 SYSTEM_MEDIA_CORE = "/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore"
 USER_MEDIA_CORE = "$HOME/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore"
@@ -239,7 +239,7 @@ fi
 echo ""
 echo "Next steps / 下一步:"
 echo "  1. Quit After Effects completely (Cmd+Q), then relaunch. / 完全退出并重启 After Effects。"
-echo "  2. Choose Effect > CineIris > {display_name} / 在菜单中选择：效果 > CineIris > {display_name}"
+echo "  2. Choose Effect > KinoLens > {display_name} / 在菜单中选择：效果 > KinoLens > {display_name}"
 """
 
 
@@ -258,9 +258,9 @@ macOS Universal (Apple Silicon arm64 + Intel x86_64) · Adobe After Effects
 3. This plug-in is ad-hoc signed. If macOS blocks it, remove quarantine in Terminal:
      xattr -dr com.apple.quarantine "{SYSTEM_MEDIA_CORE}/{bundle_name}"
 4. Restart After Effects, then apply:
-     Effect > CineIris > {display_name}
+     Effect > KinoLens > {display_name}
    Recommended: apply on an Adjustment Layer; use 32-bpc for HDR bokeh highlights.
-5. Uninstall: quit AE, delete "{bundle_name}" from the folder above, relaunch AE.
+5. v1 migration: matchName changed to KinoLens_CinemaLens. Old CineIris projects still\n   need CineIris.plugin; re-apply KinoLens manually (settings/keyframes are not relinked).\n6. Uninstall: quit AE, delete "{bundle_name}" from the folder above, relaunch AE.
 
 [简体中文]
 1. 完全退出 After Effects（Cmd+Q）。
@@ -272,9 +272,9 @@ macOS Universal (Apple Silicon arm64 + Intel x86_64) · Adobe After Effects
 3. 本插件为临时签名（ad-hoc）。若被 macOS 拦截，请在「终端」执行：
      xattr -dr com.apple.quarantine "{SYSTEM_MEDIA_CORE}/{bundle_name}"
 4. 重启 After Effects，在菜单中选择：
-     效果 > CineIris > {display_name}
+     效果 > KinoLens > {display_name}
    建议添加到「调整图层」上使用；项目设为 32-bpc 可获得 HDR 焦外高光。
-5. 卸载：退出 AE，删除上述目录中的「{bundle_name}」，再重启 AE。
+5. v1 工程迁移：matchName 已改为 KinoLens_CinemaLens。旧 CineIris 工程仍需保留\n   CineIris.plugin；请手动为图层重新施加 KinoLens（不会自动重连参数和关键帧）。\n6. 卸载：退出 AE，删除上述目录中的「{bundle_name}」，再重启 AE。
 """
 
 
@@ -333,7 +333,7 @@ def write_text_lf(path: Path, text: str, executable: bool = False) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Package a verified CineIris universal macOS .plugin into a release zip")
+    ap = argparse.ArgumentParser(description="Package a verified KinoLens universal macOS .plugin into a release zip")
     ap.add_argument("--name", default=DEFAULT_NAME, help=f"Release/package name prefix (default: {DEFAULT_NAME})")
     ap.add_argument("--bundle", default=None, help="Bundle filename (default: <name>.plugin)")
     ap.add_argument("--version", default=None,

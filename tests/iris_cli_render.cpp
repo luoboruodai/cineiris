@@ -1,6 +1,7 @@
-// CineIris — Offline CLI Visual Test Renderer
-// Generates synthetic optical test scenes (point-light grid, foreground silhouette,
-// horizontal depth ramp) and renders a 12-image PPM demonstration suite into work/renders/.
+// KinoLens — Offline CLI Visual Test Renderer & Fixture Dumper
+// Default invocation renders the exact original 12-scene v1 PPM suite.
+// --dump-raw <dir> additionally writes pre-PPM linear float32 RGBA .kraw files
+// (plus the extended v1-compatible parity fixture suite) outside the render timer.
 
 #include <algorithm>
 #include <chrono>
@@ -12,18 +13,21 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <map>
+#include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include "core/iris_param_spec.h"
 #include "core/iris_types.h"
 #include "core/module_interfaces.h"
+#include "core/render_pipeline.h"
 #include "test_helpers.h"
 
 namespace {
 
 using aliris::ApertureShape;
-using aliris::Color3;
 using aliris::DepthMode;
 using aliris::DepthSource;
 using aliris::DisplayMode;
@@ -35,43 +39,75 @@ using aliris::PixelF;
 using aliris::QualityLevel;
 using aliris::RenderContext;
 using aliris::RenderStats;
+using aliris_test::CliFixture;
+using aliris_test::CliFixtureKind;
 
 struct CliOptions {
     std::filesystem::path outDir;
+    std::filesystem::path dumpRawDir;
+    std::filesystem::path statsFile;
     int width = 320;
     int height = 180;
     QualityLevel quality = QualityLevel::Preview;
+    bool qualityExplicitlySet = false;  // True whenever --quality appears on argv (even preview)
     std::string filter;
-    bool hdr = false;             // --hdr: also render 13_hdr_anamorphic_32f.ppm
-    bool bitdepthSanity = false;  // --bitdepth-sanity / --selftest: 8/16/32-equivalent parity gate
-    double parityTolPct = 12.0;   // --parity-tol <pct>: max relative encoded-mean diff across bit depths
+    std::vector<std::string> benchCases;  // --bench-case names (typical_i / typical_ii / ...)
+    bool hdr = false;
+    bool v2Scenes = false;      // Opt-in v2 showcase scenes (23+); never in default suite
+    bool parityFixtures = false;// Explicit request for extended v1 parity scenes without --dump-raw
+    bool noPpm = false;
+    int repeat = 1;
+    int warmup = 0;
+    int threads = 0;            // 0 = auto, >0 pinned worker budget
+    bool bitdepthSanity = false;
+    double parityTolPct = 12.0;
 };
 
 std::filesystem::path defaultOutputDir() {
     namespace fs = std::filesystem;
-    if (fs::exists("src/core/iris_types.h")) {
-        return fs::path("work/renders");
-    }
-    if (fs::exists("../src/core/iris_types.h")) {
-        return fs::path("../work/renders");
-    }
+    if (fs::exists("src/core/iris_types.h")) return fs::path("work/renders");
+    if (fs::exists("../src/core/iris_types.h")) return fs::path("../work/renders");
     return fs::path("work/renders");
 }
 
 void printUsage(const char* argv0) {
     std::cout
         << "Usage: " << argv0 << " [options]\n"
+        << "Default (no options) renders the exact original 12 PPM scenes.\n"
         << "Options:\n"
         << "  --out-dir <path>      Output directory for PPM renders (default: work/renders)\n"
         << "  --width <px>          Frame width (default: 320)\n"
         << "  --height <px>         Frame height (default: 180)\n"
-        << "  --quality <level>     draft | preview | standard | final (default: preview)\n"
-        << "  --only <substring>    Render only demos whose filename contains <substring>\n"
-        << "  --hdr                 Also render 13_hdr_anamorphic_32f.ppm (32-bit float HDR scene)\n"
+        << "  --quality <level>     draft | preview | standard | final (default: preview);\n"
+        << "                        explicit flag overrides fixture-preset quality on every case\n"
+        << "  --only <substring>    Render only scenes whose filename contains <substring>\n"
+        << "  --hdr                 Include 13_hdr_anamorphic_32f.ppm in PPM output\n"
+        << "  --v2-scenes           Also render v2 showcase scenes 23+ (streak, ghosts, halation,\n"
+        << "                        grain, rolloff, letterbox, CinemaScope preset, ring pupil)\n"
+        << "  --dump-raw <dir>      Write pre-PPM linear float32 RGBA <stem>.kraw files to <dir>;\n"
+        << "                        also includes extended v1 parity fixtures (excluding v2-only\n"
+        << "                        showcases unless --v2-scenes is also given). Excluded from timing.\n"
+        << "  --no-ppm              Do not write PPM files (raw/stats output still written)\n"
+        << "  --repeat N            Timed renders per selected scene (default: 1)\n"
+        << "  --warmup K            Untimed warmup renders before timed repeats (default: 0)\n"
+        << "  --threads N           Worker override: 0 = auto, 1/4/8 = pinned budget (default: 0)\n"
+        << "  --stats-file <path>   Write key=value timing/stage records for external harnesses\n"
+        << "  --bench-case <name>   Render benchmark-only case: typical_i, typical_ii, typical_iii,\n"
+        << "                        optics_02_input (KINOLENS_V2 build), or 'all'. Repeatable.\n"
         << "  --bitdepth-sanity     Assert 8/16/32-bit-equivalent input paths agree in brightness\n"
         << "                        and none collapses to near-black (alias: --selftest)\n"
         << "  --parity-tol <pct>    Relative encoded-mean tolerance for --bitdepth-sanity (default: 12)\n"
         << "  -h, --help            Show this help message\n";
+}
+
+std::vector<std::string> splitComma(const std::string& s) {
+    std::vector<std::string> out;
+    std::stringstream ss(s);
+    std::string item;
+    while (std::getline(ss, item, ',')) {
+        if (!item.empty()) out.push_back(item);
+    }
+    return out;
 }
 
 bool parseArgs(int argc, char** argv, CliOptions& opts) {
@@ -92,14 +128,22 @@ bool parseArgs(int argc, char** argv, CliOptions& opts) {
             const char* v = needValue("--out-dir");
             if (!v) return false;
             opts.outDir = v;
+        } else if (arg == "--dump-raw") {
+            const char* v = needValue("--dump-raw");
+            if (!v) return false;
+            opts.dumpRawDir = v;
+        } else if (arg == "--stats-file") {
+            const char* v = needValue("--stats-file");
+            if (!v) return false;
+            opts.statsFile = v;
         } else if (arg == "--width") {
             const char* v = needValue("--width");
             if (!v) return false;
-            opts.width = std::max(16, std::atoi(v));
+            opts.width = std::max(1, std::atoi(v));
         } else if (arg == "--height") {
             const char* v = needValue("--height");
             if (!v) return false;
-            opts.height = std::max(16, std::atoi(v));
+            opts.height = std::max(1, std::atoi(v));
         } else if (arg == "--quality") {
             const char* v = needValue("--quality");
             if (!v) return false;
@@ -112,12 +156,36 @@ bool parseArgs(int argc, char** argv, CliOptions& opts) {
                 std::cerr << "Unknown quality level: " << q << "\n";
                 return false;
             }
+            opts.qualityExplicitlySet = true;
         } else if (arg == "--only") {
             const char* v = needValue("--only");
             if (!v) return false;
             opts.filter = v;
+        } else if (arg == "--repeat") {
+            const char* v = needValue("--repeat");
+            if (!v) return false;
+            opts.repeat = std::max(1, std::atoi(v));
+        } else if (arg == "--warmup") {
+            const char* v = needValue("--warmup");
+            if (!v) return false;
+            opts.warmup = std::max(0, std::atoi(v));
+        } else if (arg == "--threads") {
+            const char* v = needValue("--threads");
+            if (!v) return false;
+            opts.threads = std::max(0, std::atoi(v));
         } else if (arg == "--hdr") {
             opts.hdr = true;
+        } else if (arg == "--v2-scenes") {
+            opts.v2Scenes = true;
+        } else if (arg == "--parity-fixtures") {
+            opts.parityFixtures = true;
+        } else if (arg == "--no-ppm") {
+            opts.noPpm = true;
+        } else if (arg == "--bench-case") {
+            const char* v = needValue("--bench-case");
+            if (!v) return false;
+            auto items = splitComma(v);
+            opts.benchCases.insert(opts.benchCases.end(), items.begin(), items.end());
         } else if (arg == "--bitdepth-sanity" || arg == "--selftest") {
             opts.bitdepthSanity = true;
         } else if (arg == "--parity-tol") {
@@ -137,7 +205,6 @@ bool parseArgs(int argc, char** argv, CliOptions& opts) {
     return true;
 }
 
-// Smooth HDR -> 8-bit tone mapper for Beauty renders; linear clamp for debug modes.
 uint8_t encodeChannel(float v, bool isDebug) {
     if (!std::isfinite(v)) v = 0.0f;
     float mapped = 0.0f;
@@ -170,162 +237,6 @@ bool writePPM(const std::filesystem::path& path, const FloatImage& img, bool isD
     return out.good();
 }
 
-// Scene 1: Point-light grid over subtle dark gradient + matching uniform far depth map.
-struct ScenePair {
-    FloatImage color;
-    FloatImage depth;
-};
-
-ScenePair makeFlatBokehScene(int w, int h) {
-    ScenePair s;
-    s.color = aliris_test::makePointLightGrid(w, h, std::max(16, w / 10), 4.5f);
-    // Add subtle background gradient so bloom/rim/lens effects have context.
-    for (int y = 0; y < h; ++y) {
-        const float fy = static_cast<float>(y) / static_cast<float>(std::max(1, h - 1));
-        for (int x = 0; x < w; ++x) {
-            const float fx = static_cast<float>(x) / static_cast<float>(std::max(1, w - 1));
-            PixelF& p = s.color.at(x, y);
-            p.r += 0.015f + 0.03f * fx;
-            p.g += 0.020f + 0.02f * fy;
-            p.b += 0.035f + 0.03f * (1.0f - fx);
-        }
-    }
-    s.depth = FloatImage(w, h, {0.92f, 0.92f, 0.92f, 1.0f});
-    return s;
-}
-
-// Scene 2: Composite foreground silhouette + foreground/background point lights + horizontal depth ramp.
-ScenePair makeCompositeDepthScene(int w, int h) {
-    ScenePair s;
-    s.color = aliris_test::makePointLightGrid(w, h, std::max(18, w / 9), 4.0f);
-    s.depth = aliris_test::makeHorizontalDepthRamp(w, h, false);
-
-    // Foreground silhouette (center-left) at near depth = 0.06.
-    const FloatImage silhouette = aliris_test::makeForegroundSilhouette(w, h);
-    const int x0 = w / 5;
-    const int x1 = w / 2;
-    const int y0 = h / 5;
-    const int y1 = 4 * h / 5;
-    for (int y = y0; y < y1; ++y) {
-        for (int x = x0; x < x1; ++x) {
-            if (!s.color.inBounds(x, y)) continue;
-            s.color.at(x, y) = silhouette.at(x, y);
-            s.depth.at(x, y) = {0.06f, 0.06f, 0.06f, 1.0f};
-        }
-    }
-
-    // Bright foreground specular dots on right-of-center near strip (depth = 0.04).
-    const int step = std::max(20, h / 4);
-    for (int y = step / 2; y < h; y += step) {
-        const int x = static_cast<int>(0.16f * static_cast<float>(w));
-        for (int dy = -1; dy <= 1; ++dy) {
-            for (int dx = -1; dx <= 1; ++dx) {
-                if (s.color.inBounds(x + dx, y + dy)) {
-                    const float falloff = (dx == 0 && dy == 0) ? 5.0f : 2.5f;
-                    s.color.at(x + dx, y + dy) = {falloff, falloff * 0.92f, falloff * 0.80f, 1.0f};
-                    s.depth.at(x + dx, y + dy) = {0.04f, 0.04f, 0.04f, 1.0f};
-                }
-            }
-        }
-    }
-    return s;
-}
-
-// Scene 3: Calibrated geometric grid + horizontal depth ramp for focus breathing & CoC inspection.
-ScenePair makeBreathingGridScene(int w, int h) {
-    ScenePair s;
-    s.color = FloatImage(w, h, {0.06f, 0.07f, 0.09f, 1.0f});
-    s.depth = aliris_test::makeHorizontalDepthRamp(w, h, false);
-
-    const int gridStep = std::max(12, std::min(w, h) / 8);
-    for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
-            const bool onGrid = (x % gridStep == 0) || (y % gridStep == 0);
-            const bool onBorder = (x < 3 || x >= w - 3 || y < 3 || y >= h - 3);
-            const float dx = (static_cast<float>(x) - 0.5f * static_cast<float>(w)) / (0.25f * static_cast<float>(h));
-            const float dy = (static_cast<float>(y) - 0.5f * static_cast<float>(h)) / (0.25f * static_cast<float>(h));
-            const float r = std::sqrt(dx * dx + dy * dy);
-            const bool onRing = std::fabs(r - 1.0f) < 0.06f;
-
-            PixelF& p = s.color.at(x, y);
-            if (onBorder) {
-                p = {0.95f, 0.85f, 0.20f, 1.0f};
-            } else if (onRing) {
-                p = {0.20f, 0.90f, 0.95f, 1.0f};
-            } else if (onGrid) {
-                p = {0.55f, 0.60f, 0.70f, 1.0f};
-            }
-        }
-    }
-    return s;
-}
-
-RenderContext makeContext(const FloatImage& img, const IrisParams& params) {
-    RenderContext ctx;
-    ctx.width = img.width;
-    ctx.height = img.height;
-    ctx.pixelAspect = 1.0f;
-    ctx.qualitySamples = aliris::samplesForQuality(params.quality);
-    ctx.randomSeed = 0xA11715u;
-    return ctx;
-}
-
-// Scene 4 (opt-in via --hdr / --bitdepth-sanity): 32-bit float HDR stress scene mirroring the
-// AE 32-bpc anamorphic case — bright specular emitters (>1.0 linear), low-key gradient fill,
-// and a near-to-far depth ramp with a foreground subject.
-ScenePair makeHdrStressScene(int w, int h) {
-    ScenePair s;
-    s.color = FloatImage(w, h, {0.02f, 0.025f, 0.04f, 1.0f});
-    s.depth = aliris_test::makeHorizontalDepthRamp(w, h, false);
-
-    const int cols = 8;
-    const int rows = 5;
-    for (int r = 0; r < rows; ++r) {
-        for (int c = 0; c < cols; ++c) {
-            const float cx = (0.09f + 0.82f * static_cast<float>(c) / static_cast<float>(cols - 1)) * static_cast<float>(w);
-            const float cy = (0.13f + 0.74f * static_cast<float>(r) / static_cast<float>(rows - 1)) * static_cast<float>(h);
-            const float intensity = 5.0f + 4.0f * static_cast<float>((r + c) % 3) / 2.0f;
-            const int ix = static_cast<int>(std::lround(cx));
-            const int iy = static_cast<int>(std::lround(cy));
-            const int rad = std::max(2, std::min(w, h) / 45);
-            for (int dy = -rad; dy <= rad; ++dy) {
-                for (int dx = -rad; dx <= rad; ++dx) {
-                    if (!s.color.inBounds(ix + dx, iy + dy)) continue;
-                    const float fall = (dx == 0 && dy == 0) ? 1.0f : 0.55f;
-                    s.color.at(ix + dx, iy + dy) = {
-                        intensity * fall, intensity * 0.94f * fall, intensity * 0.82f * fall, 1.0f};
-                }
-            }
-        }
-    }
-
-    // Smooth low-key background gradient (stresses dark-end precision in 32-bpc linear).
-    for (int y = 0; y < h; ++y) {
-        const float fy = static_cast<float>(y) / static_cast<float>(std::max(1, h - 1));
-        for (int x = 0; x < w; ++x) {
-            const float fx = static_cast<float>(x) / static_cast<float>(std::max(1, w - 1));
-            PixelF& p = s.color.at(x, y);
-            p.r += 0.02f + 0.06f * fx;
-            p.g += 0.02f + 0.04f * fy;
-            p.b += 0.04f + 0.07f * (1.0f - fx);
-        }
-    }
-
-    // Mid-ground warm subject block (matches the AE FG_Subject layer).
-    const int x0 = w / 3, x1 = x0 + std::max(8, w / 5);
-    const int y0 = h / 3, y1 = y0 + std::max(8, h / 3);
-    for (int y = y0; y < y1; ++y) {
-        for (int x = x0; x < x1; ++x) {
-            if (!s.color.inBounds(x, y)) continue;
-            s.color.at(x, y) = {0.85f, 0.30f, 0.20f, 1.0f};
-            s.depth.at(x, y) = {0.18f, 0.18f, 0.18f, 1.0f};
-        }
-    }
-    return s;
-}
-
-// Simulates feeding the float core from an integer AE pixel buffer of the given bit depth:
-// 8/16-bit buffers clamp to [0, 1] and quantize; 32-bit float preserves the full HDR range.
 FloatImage quantizeForBitDepth(const FloatImage& src, int bits) {
     if (bits >= 32) return src;
     const float maxVal = (bits == 16) ? 65535.0f : 255.0f;
@@ -343,7 +254,6 @@ FloatImage quantizeForBitDepth(const FloatImage& src, int bits) {
     return out;
 }
 
-// Statistics in the same 0..255 display-encoded space that scripts/check_render_stats.py uses.
 struct EncodedStats {
     double meanLuma = 0.0;
     int maxChannel = 0;
@@ -369,13 +279,6 @@ EncodedStats computeEncodedStats(const FloatImage& img, bool isDebug) {
     return st;
 }
 
-// Asserts two things about 8 / 16 / 32-bit-equivalent input paths through the float core:
-//  1) SDR parity: on an SDR-range scene (all pixels in [0, 1], like AE's solid-based comps)
-//     8/16/32-bpc display-encoded means must agree within `tolPct` percent.
-//  2) HDR no-collapse: on an HDR scene with >1.0 emitters, the 32-bpc float path must be
-//     finite, non-near-black, and never darker than 85% of the 16-bpc clamped path
-//     (legitimate HDR energy gain is allowed; the 32-bpc near-black collapse bug is not).
-// Returns true when every assertion passes.
 bool runBitDepthSanity(int w, int h, QualityLevel quality, double tolPct) {
     IrisParams p;
     aliris::applyLensPreset(LensPreset::Anamorphic40, p);
@@ -389,8 +292,7 @@ bool runBitDepthSanity(int w, int h, QualityLevel quality, double tolPct) {
     p.bloomAmount = 0.35f;
     p.mixPercent = 100.0f;
 
-    // SDR-range variant of the HDR stress scene (emitters clamped to <= 1.0) for tight parity.
-    ScenePair sdrScene = makeHdrStressScene(w, h);
+    aliris_test::ScenePair sdrScene = aliris_test::makeHdrStressScene(w, h);
     for (auto& px : sdrScene.color.pixels) {
         px.r = std::clamp(px.r, 0.0f, 1.0f);
         px.g = std::clamp(px.g, 0.0f, 1.0f);
@@ -415,7 +317,7 @@ bool runBitDepthSanity(int w, int h, QualityLevel quality, double tolPct) {
         const FloatImage input = quantizeForBitDepth(sdrScene.color, bitDepths[i]);
         RenderStats rs;
         const FloatImage output =
-            aliris::renderIrisFrame(input, sdrExt, p, makeContext(input, p), &rs);
+            aliris::renderIrisFrame(input, sdrExt, p, aliris_test::makeCliRenderContext(input, p), &rs);
         stats[i] = computeEncodedStats(output, false);
         const bool finite = aliris_test::allFinite(output) && !output.empty();
         const bool bright = stats[i].maxChannel >= 60 && stats[i].meanLuma >= 5.0;
@@ -430,8 +332,7 @@ bool runBitDepthSanity(int w, int h, QualityLevel quality, double tolPct) {
                   << std::setw(10) << (finite ? "YES" : "NO") << "\n";
         if (!pass) {
             std::cerr << "  [FAIL] SDR " << bitDepths[i] << "bpc path: finite=" << finite
-                      << " max=" << stats[i].maxChannel
-                      << " mean=" << stats[i].meanLuma << "\n";
+                      << " max=" << stats[i].maxChannel << " mean=" << stats[i].meanLuma << "\n";
         }
     }
 
@@ -444,19 +345,19 @@ bool runBitDepthSanity(int w, int h, QualityLevel quality, double tolPct) {
         const bool pass = relPct <= tolPct;
         if (!pass) ok = false;
         std::cout << "  [" << (pass ? "PASS" : "FAIL") << "] SDR "
-                  << bitDepths[a] << "bpc vs " << bitDepths[b] << "bpc: rel_mean_diff="
+                  << bitDepths[a] << "bpc vs " << bitDepths[b] << "bpc: rel="
                   << std::fixed << std::setprecision(2) << relPct << "% (tol=" << tolPct << "%)\n";
     }
 
-    // Scene B: HDR emitters (>1.0) through 16-bpc clamped vs 32-bpc float.
-    const ScenePair hdrScene = makeHdrStressScene(w, h);
+    const aliris_test::ScenePair hdrScene = aliris_test::makeHdrStressScene(w, h);
     ExternalInputs hdrExt;
     hdrExt.depthLayer = &hdrScene.depth;
     RenderStats rs16, rs32;
     const FloatImage in16 = quantizeForBitDepth(hdrScene.color, 16);
-    const FloatImage out16 = aliris::renderIrisFrame(in16, hdrExt, p, makeContext(in16, p), &rs16);
-    const FloatImage out32 =
-        aliris::renderIrisFrame(hdrScene.color, hdrExt, p, makeContext(hdrScene.color, p), &rs32);
+    const FloatImage out16 = aliris::renderIrisFrame(in16, hdrExt, p,
+                                                     aliris_test::makeCliRenderContext(in16, p), &rs16);
+    const FloatImage out32 = aliris::renderIrisFrame(hdrScene.color, hdrExt, p,
+                                                     aliris_test::makeCliRenderContext(hdrScene.color, p), &rs32);
     const EncodedStats st16 = computeEncodedStats(out16, false);
     const EncodedStats st32 = computeEncodedStats(out32, false);
     const bool fin32 = aliris_test::allFinite(out32) && !out32.empty();
@@ -472,362 +373,381 @@ bool runBitDepthSanity(int w, int h, QualityLevel quality, double tolPct) {
               << " vs 16bpc clamped mean=" << st16.meanLuma
               << " (ratio=" << std::setprecision(3)
               << (st32.meanLuma / std::max(1e-6, st16.meanLuma)) << "x, must be >= 0.850x)\n";
-
     std::cout << "Bit-depth sanity result: " << (ok ? "PASS" : "FAIL") << "\n";
     return ok;
 }
 
+double medianOf(std::vector<double> v) {
+    if (v.empty()) return 0.0;
+    std::sort(v.begin(), v.end());
+    const size_t n = v.size();
+    return (n % 2 == 1) ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+}
+
+double nearestRankP95(std::vector<double> v) {
+    if (v.empty()) return 0.0;
+    std::sort(v.begin(), v.end());
+    const size_t rank = std::max<size_t>(1, static_cast<size_t>(std::ceil(0.95 * v.size())));
+    return v[std::min(v.size() - 1, rank - 1)];
+}
+
+std::string joinSamples(const std::vector<double>& v) {
+    std::ostringstream os;
+    os << std::fixed << std::setprecision(6);
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (i) os << ',';
+        os << v[i];
+    }
+    return os.str();
+}
+
 struct RenderRecord {
-    std::string name;
+    std::string name;       // stem + ".ppm" for compatibility with PPM filenames
+    std::string stem;
     int width = 0;
     int height = 0;
+    int qualityLevel = 2;         // IrisParams.quality enum value (1=draft..4=final)
     int samples = 0;
-    double elapsedMs = 0.0;
+    int qualitySamples = 0;
+    double elapsedMs = 0.0;       // Median wall ms per frame (no I/O)
+    double p95Ms = 0.0;           // Nearest-rank p95 wall ms
+    double internalMedianMs = 0.0;
+    double depthMs = 0.0;
+    double pupilMs = 0.0;
+    double gatherMs = 0.0;
+    double finishMs = 0.0;
+    bool usedUniformGather = false;
+    double activePixelFraction = 0.0;
+    double changedPixelFraction = 0.0;
+    std::vector<double> wallSamplesMs;
     float meanLuma = 0.0f;
     bool finite = false;
     bool wrote = false;
+    bool dumpedRaw = false;
+    bool ok = false;
 };
 
-bool runSingleDemo(const std::string& filename,
-                   const std::filesystem::path& outDir,
-                   const FloatImage& input,
-                   const ExternalInputs& external,
-                   const IrisParams& params,
+bool runSingleDemo(const CliFixture& fixture,
+                   const CliOptions& opts,
                    std::vector<RenderRecord>& records) {
-    RenderContext ctx = makeContext(input, params);
-    RenderStats stats;
-    const auto t0 = std::chrono::steady_clock::now();
-    FloatImage output = aliris::renderIrisFrame(input, external, params, ctx, &stats);
-    const auto t1 = std::chrono::steady_clock::now();
-    const double wallMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    const double elapsed = (stats.elapsedMs > 0.0) ? stats.elapsedMs : wallMs;
-
-    const bool isDebug = (params.displayMode != DisplayMode::Beauty);
-    const std::filesystem::path outPath = outDir / filename;
-    const bool wrote = writePPM(outPath, output, isDebug);
-    const float meanLuma = aliris_test::averageLuminance(output);
-    const bool finite = aliris_test::allFinite(output) && !output.empty();
-
     RenderRecord rec;
-    rec.name = filename;
+    rec.stem = fixture.stem;
+    rec.name = fixture.stem + ".ppm";
+    rec.wallSamplesMs.reserve(static_cast<size_t>(opts.repeat));
+    std::vector<double> internalSamples, depthSamples, pupilSamples, gatherSamples, finishSamples;
+    RenderStats lastStats;
+    FloatImage output;
+
+    // Warmups are untimed and excluded from every reported statistic.
+    for (int k = 0; k < opts.warmup; ++k) {
+        auto warm = aliris_test::renderCliFixture(fixture);
+        output = std::move(warm.image);
+    }
+
+    bool anyUniform = false;
+    for (int r = 0; r < opts.repeat; ++r) {
+        // Timer covers only in-core render (including allocations/finishing), never I/O.
+        const auto t0 = std::chrono::steady_clock::now();
+        auto run = aliris_test::renderCliFixture(fixture);
+        const auto t1 = std::chrono::steady_clock::now();
+        const double wallMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+        rec.wallSamplesMs.push_back(wallMs);
+        internalSamples.push_back(run.stats.elapsedMs);
+        output = std::move(run.image);
+        lastStats = run.stats;
+#ifdef KINOLENS_V2
+        double d = 0.0, p = 0.0, g = 0.0, fin = 0.0;
+        for (const auto& ps : run.passStats) {
+            d += ps.depthMs;
+            p += ps.pupilMs;
+            g += ps.gatherMs;
+            fin += ps.finishMs;
+            anyUniform = anyUniform || ps.usedUniformGather;
+        }
+        depthSamples.push_back(d);
+        pupilSamples.push_back(p);
+        gatherSamples.push_back(g);
+        finishSamples.push_back(fin);
+#endif
+    }
+
+    const bool isDebug = (fixture.params.displayMode != DisplayMode::Beauty);
     rec.width = output.width;
     rec.height = output.height;
-    rec.samples = stats.samplesUsed;
-    rec.elapsedMs = elapsed;
-    rec.meanLuma = meanLuma;
-    rec.finite = finite;
-    rec.wrote = wrote;
+    rec.samples = lastStats.samplesUsed;
+    rec.qualityLevel = static_cast<int>(fixture.params.quality);
+    rec.qualitySamples = aliris::samplesForQuality(fixture.params.quality);
+    rec.elapsedMs = medianOf(rec.wallSamplesMs);
+    rec.p95Ms = nearestRankP95(rec.wallSamplesMs);
+    rec.internalMedianMs = medianOf(internalSamples);
+    rec.depthMs = medianOf(depthSamples);
+    rec.pupilMs = medianOf(pupilSamples);
+    rec.gatherMs = medianOf(gatherSamples);
+    rec.finishMs = medianOf(finishSamples);
+    rec.usedUniformGather = anyUniform;
+    rec.meanLuma = aliris_test::averageLuminance(output);
+    rec.finite = aliris_test::allFinite(output) && !output.empty();
+
+    // Active footprint proxy: CoC >= 0.5 px; changed fraction uses Beauty output delta.
+    size_t activeCount = 0, changedCount = 0;
+    try {
+        ExternalInputs ext{fixture.hasDepth ? &fixture.depth : nullptr,
+                           fixture.hasAperture ? &fixture.aperture : nullptr};
+        const RenderContext ctx = aliris_test::makeCliRenderContext(
+            fixture.input, fixture.params, fixture.pixelAspect, fixture.downsampleAspect,
+            fixture.randomSeed);
+        const auto coc = aliris::computeDepthAndCoC(fixture.input, ext.depthLayer, fixture.params, ctx);
+        const size_t n = static_cast<size_t>(std::max(0, fixture.input.width)) *
+                         static_cast<size_t>(std::max(0, fixture.input.height));
+        for (size_t i = 0; i < n; ++i) {
+            if (i < coc.cocAbs.data.size() && coc.cocAbs.data[i] >= 0.5f) ++activeCount;
+            if (i < fixture.input.pixels.size() && i < output.pixels.size()) {
+                const PixelF& a = fixture.input.pixels[i];
+                const PixelF& b = output.pixels[i];
+                if (std::fabs(a.r - b.r) > 1e-5f || std::fabs(a.g - b.g) > 1e-5f ||
+                    std::fabs(a.b - b.b) > 1e-5f || std::fabs(a.a - b.a) > 1e-5f) {
+                    ++changedCount;
+                }
+            }
+        }
+        if (n > 0) {
+            rec.activePixelFraction = static_cast<double>(activeCount) / static_cast<double>(n);
+            rec.changedPixelFraction = static_cast<double>(changedCount) / static_cast<double>(n);
+        }
+    } catch (...) {
+        rec.activePixelFraction = 0.0;
+    }
+
+    // All file writes happen strictly after the render timer has stopped.
+    rec.wrote = opts.noPpm ? true : writePPM(opts.outDir / rec.name, output, isDebug);
+    if (!opts.dumpRawDir.empty()) {
+        const uint32_t flags = fixture.exact ? aliris_test::kRawFlagExact : 0u;
+        rec.dumpedRaw = aliris_test::writeRawFloatImage(opts.dumpRawDir / (fixture.stem + ".kraw"),
+                                                        output, flags);
+    } else {
+        rec.dumpedRaw = true;
+    }
+    rec.ok = rec.finite && rec.wrote && rec.dumpedRaw;
     records.push_back(rec);
 
-    std::cout << "  [" << (finite && wrote ? "OK" : "FAIL") << "] "
-              << std::left << std::setw(34) << filename
-              << " " << output.width << "x" << output.height
-              << "  samples=" << std::setw(4) << stats.samplesUsed
-              << "  elapsed=" << std::fixed << std::setprecision(2) << std::setw(8) << elapsed << " ms"
-              << "  mean_luma=" << std::setprecision(4) << meanLuma
-              << "  finite=" << (finite ? "YES" : "NO")
-              << "  -> " << outPath.string() << "\n";
-    return finite && wrote;
+    std::cout << "  [" << (rec.ok ? "OK" : "FAIL") << "] "
+              << std::left << std::setw(34) << rec.name
+              << " " << rec.width << "x" << rec.height
+              << "  samples=" << std::setw(4) << rec.samples
+              << "  elapsed=" << std::fixed << std::setprecision(2) << std::setw(8) << rec.elapsedMs << " ms"
+              << "  p95=" << std::setw(8) << rec.p95Ms << " ms"
+              << "  mean_luma=" << std::setprecision(4) << rec.meanLuma
+              << "  finite=" << (rec.finite ? "YES" : "NO");
+    if (!opts.noPpm) std::cout << "  -> " << (opts.outDir / rec.name).string();
+    if (!opts.dumpRawDir.empty()) {
+        std::cout << "  raw=" << (rec.dumpedRaw ? "OK" : "FAIL");
+    }
+    std::cout << "\n";
+    return rec.ok;
+}
+
+bool writeStatsFile(const std::filesystem::path& path, const std::vector<RenderRecord>& records) {
+    if (path.empty()) return true;
+    std::error_code ec;
+    if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
+    std::ofstream out(path, std::ios::trunc);
+    if (!out) return false;
+    out << std::fixed << std::setprecision(6);
+    for (size_t i = 0; i < records.size(); ++i) {
+        const auto& r = records[i];
+        if (i) out << "---\n";
+        out << "fixture=" << r.stem << "\n"
+            << "filename=" << r.name << "\n"
+            << "width=" << r.width << "\n"
+            << "height=" << r.height << "\n"
+            << "quality_level=" << r.qualityLevel << "\n"
+            << "samples_per_frame=" << r.qualitySamples << "\n"
+            << "quality_samples=" << r.qualitySamples << "\n"
+            << "samples_used=" << r.samples << "\n"
+            << "wall_median_ms=" << r.elapsedMs << "\n"
+            << "wall_p95_ms=" << r.p95Ms << "\n"
+            << "internal_median_ms=" << r.internalMedianMs << "\n"
+            << "depth_median_ms=" << r.depthMs << "\n"
+            << "pupil_median_ms=" << r.pupilMs << "\n"
+            << "gather_median_ms=" << r.gatherMs << "\n"
+            << "finish_median_ms=" << r.finishMs << "\n"
+            << "uniform_gather=" << (r.usedUniformGather ? 1 : 0) << "\n"
+            << "active_pixel_fraction=" << r.activePixelFraction << "\n"
+            << "changed_pixel_fraction=" << r.changedPixelFraction << "\n"
+            << "mean_luma=" << r.meanLuma << "\n"
+            << "finite=" << (r.finite ? 1 : 0) << "\n"
+            << "wall_samples_ms=" << joinSamples(r.wallSamplesMs) << "\n";
+    }
+    return out.good();
+}
+
+bool matchesFilter(const CliFixture& f, const std::string& filter) {
+    if (filter.empty()) return true;
+    return (f.stem + ".ppm").find(filter) != std::string::npos ||
+           f.stem.find(filter) != std::string::npos;
+}
+
+void appendUnique(std::vector<CliFixture>& dst, const CliFixture& item) {
+    for (const auto& existing : dst) {
+        if (existing.stem == item.stem) return;
+    }
+    dst.push_back(item);
+}
+
+bool selectBenchCase(const std::string& requested, std::vector<CliFixture>& selected) {
+    const std::vector<CliFixture> typical = aliris_test::makeTypicalBenchmarkFixtures();
+    auto matchOne = [&](const std::string& key, const CliFixture& f) {
+        if (requested == key || requested == f.stem) {
+            appendUnique(selected, f);
+            return true;
+        }
+        return false;
+    };
+    if (requested == "all") {
+        for (const auto& f : typical) appendUnique(selected, f);
+#ifdef KINOLENS_V2
+        appendUnique(selected, aliris_test::makeOptics02InputBenchmarkFixture());
+#endif
+        return true;
+    }
+    bool found = false;
+    for (const auto& f : typical) {
+        const std::string shortName =
+            f.stem.find("typical_i_auto") == 0 ? "typical_i" :
+            f.stem.find("typical_ii_") == 0 ? "typical_ii" :
+            f.stem.find("typical_iii_") == 0 ? "typical_iii" : f.stem;
+        found = matchOne(shortName, f) || found;
+    }
+#ifdef KINOLENS_V2
+    const CliFixture optics = aliris_test::makeOptics02InputBenchmarkFixture();
+    found = matchOne("optics_02_input", optics) || found;
+#endif
+    return found;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
     CliOptions opts;
-    if (!parseArgs(argc, argv, opts)) {
-        return 2;
-    }
+    if (!parseArgs(argc, argv, opts)) return 2;
 
     std::error_code ec;
-    std::filesystem::create_directories(opts.outDir, ec);
-    if (ec) {
-        std::cerr << "Failed to create output directory " << opts.outDir << ": " << ec.message() << "\n";
-        return 1;
+    if (!opts.noPpm) {
+        std::filesystem::create_directories(opts.outDir, ec);
+        if (ec) {
+            std::cerr << "Failed to create output directory " << opts.outDir << ": " << ec.message() << "\n";
+            return 1;
+        }
+    }
+    if (!opts.dumpRawDir.empty()) {
+        std::filesystem::create_directories(opts.dumpRawDir, ec);
+        if (ec) {
+            std::cerr << "Failed to create raw directory " << opts.dumpRawDir << ": " << ec.message() << "\n";
+            return 1;
+        }
     }
 
-    const int W = opts.width;
-    const int H = opts.height;
-    const ScenePair flatScene = makeFlatBokehScene(W, H);
-    const ScenePair compScene = makeCompositeDepthScene(W, H);
-    const ScenePair gridScene = makeBreathingGridScene(W, H);
+    aliris::detail::setThreadCountOverride(opts.threads);
 
-    ExternalInputs flatExt;
-    flatExt.depthLayer = &flatScene.depth;
+    const int W = opts.width, H = opts.height;
+    // Default main list is the exact 12-case v1 suite (order 01..09, 11, 12, 13?, 10).
+    std::vector<CliFixture> mainFixtures =
+        aliris_test::makeOriginalCliFixtures(W, H, opts.quality, opts.hdr);
 
-    ExternalInputs compExt;
-    compExt.depthLayer = &compScene.depth;
-
-    ExternalInputs gridExt;
-    gridExt.depthLayer = &gridScene.depth;
-
-    auto baseParams = [&]() {
-        IrisParams p;
-        p.quality = opts.quality;
-        p.depthSource = DepthSource::ExternalLayer;
-        p.depthMode = DepthMode::Normalized;
-        p.rackFocus = 0.35f;
-        p.blurRadiusPx = 18.0f;
-        p.focusBand = 0.03f;
-        p.highlightGain = 2.0f;
-        p.rimIntensity = 0.45f;
-        p.bloomAmount = 0.12f;
-        p.mixPercent = 100.0f;
-        return p;
-    };
-
-    struct DemoCase {
-        const char* filename;
-        const ScenePair* scene;
-        const ExternalInputs* ext;
-        IrisParams params;
-    };
-
-    std::vector<DemoCase> demos;
-
-    // 01: Identity pass-through (blur = 0)
-    {
-        IrisParams p = baseParams();
-        p.blurRadiusPx = 0.0f;
-        p.highlightGain = 1.0f;
-        p.rimIntensity = 0.0f;
-        p.bloomAmount = 0.0f;
-        demos.push_back({"01_identity.ppm", &compScene, &compExt, p});
+    std::vector<CliFixture> ordered;
+    if (!opts.benchCases.empty()) {
+        bool allKnown = true;
+        for (const auto& bc : opts.benchCases) {
+            if (!selectBenchCase(bc, ordered)) {
+                std::cerr << "Unknown --bench-case: " << bc << "\n";
+                allKnown = false;
+            }
+        }
+        if (!allKnown) {
+            aliris::detail::setThreadCountOverride(0);
+            return 2;
+        }
+        // Bench fixtures pin Standard by default; an explicit --quality on argv overrides them.
+    } else {
+        ordered = mainFixtures;
+        const bool wantExtended = opts.parityFixtures || (!opts.dumpRawDir.empty() && opts.filter.empty());
+        if (wantExtended) {
+            // Extended fixtures carry fixed intrinsic dimensions and distinct stems
+            // (13b_hdr_anamorphic_32f_128x72, rack_00..rack_15, etc.), so none collide
+            // with the WxH original CLI stems.
+            for (const auto& f : aliris_test::makeExtendedParityFixtures(opts.quality)) {
+                appendUnique(ordered, f);
+            }
+        }
+#ifdef KINOLENS_V2
+        if (opts.v2Scenes) {
+            for (const auto& f : aliris_test::makeV2ShowcaseFixtures(W, H, opts.quality)) {
+                appendUnique(ordered, f);
+            }
+        }
+#endif
     }
 
-    // 02: Round bokeh on uniform far point-light grid
-    {
-        IrisParams p = baseParams();
-        p.apertureShape = ApertureShape::Round;
-        p.roundness = 1.0f;
-        p.blurRadiusPx = 20.0f;
-        demos.push_back({"02_round_bokeh.ppm", &flatScene, &flatExt, p});
+    // Explicit --quality always wins, including explicit `--quality preview` (Preview is
+    // also the default sentinel, so sentinel comparison alone cannot detect it).
+    if (opts.qualityExplicitlySet) {
+        for (auto& f : ordered) {
+            f.params.quality = opts.quality;
+            f.paramsFar.quality = opts.quality;
+        }
     }
 
-    // 03: 6-blade polygonal iris
-    {
-        IrisParams p = baseParams();
-        p.apertureShape = ApertureShape::Polygon;
-        p.blades = 6;
-        p.roundness = 0.0f;
-        p.rotationDeg = 15.0f;
-        p.bladeSoftness = 0.015f;
-        p.blurRadiusPx = 20.0f;
-        demos.push_back({"03_hex_blades.ppm", &flatScene, &flatExt, p});
-    }
-
-    // 04: Heart aperture with both foreground (flipped 180°) and background bokeh
-    {
-        IrisParams p = baseParams();
-        p.apertureShape = ApertureShape::Heart;
-        p.rackFocus = 0.50f;
-        p.focusBand = 0.06f;
-        p.blurRadiusPx = 16.0f;
-        p.spreadForeground = true;
-        p.highlightGain = 2.4f;
-        demos.push_back({"04_heart_foreground_background.ppm", &compScene, &compExt, p});
-    }
-
-    // 05: Petzval swirl = 1.4
-    {
-        IrisParams p = baseParams();
-        p.apertureShape = ApertureShape::Round;
-        p.swirl = 1.4f;
-        p.catEyeVignette = 0.55f;
-        p.rimIntensity = 0.85f;
-        p.blurRadiusPx = 22.0f;
-        demos.push_back({"05_petzval_swirl.ppm", &flatScene, &flatExt, p});
-    }
-
-    // 06: Positive coma
-    {
-        IrisParams p = baseParams();
-        p.apertureShape = ApertureShape::Round;
-        p.coma = 32.0f;
-        p.blurRadiusPx = 18.0f;
-        demos.push_back({"06_coma_positive.ppm", &flatScene, &flatExt, p});
-    }
-
-    // 07: Negative coma
-    {
-        IrisParams p = baseParams();
-        p.apertureShape = ApertureShape::Round;
-        p.coma = -32.0f;
-        p.blurRadiusPx = 18.0f;
-        demos.push_back({"07_coma_negative.ppm", &flatScene, &flatExt, p});
-    }
-
-    // 08: Astigmatism (sagittal vs tangential focus split)
-    {
-        IrisParams p = baseParams();
-        p.apertureShape = ApertureShape::Round;
-        p.astigmatism = 30.0f;
-        p.rimIntensity = 0.6f;
-        p.blurRadiusPx = 20.0f;
-        demos.push_back({"08_astigmatism.ppm", &flatScene, &flatExt, p});
-    }
-
-    // 09: Anamorphic 2.0x bokeh squeeze
-    {
-        IrisParams p = baseParams();
-        aliris::applyLensPreset(LensPreset::Anamorphic40, p);
-        p.quality = opts.quality;
-        p.depthSource = DepthSource::ExternalLayer;
-        p.depthMode = DepthMode::Normalized;
-        p.rackFocus = 0.35f;
-        p.blurRadiusPx = 20.0f;
-        p.anamorphicRatio = 2.0f;
-        p.highlightGain = 2.2f;
-        demos.push_back({"09_anamorphic.ppm", &flatScene, &flatExt, p});
-    }
-
-    // 11: CoC debug visualization on composite depth scene
-    {
-        IrisParams p = baseParams();
-        p.rackFocus = 0.50f;
-        p.blurRadiusPx = 24.0f;
-        p.displayMode = DisplayMode::CoC;
-        demos.push_back({"11_coc_debug.ppm", &compScene, &compExt, p});
-    }
-
-    // 12: Aperture preview display mode
-    {
-        IrisParams p = baseParams();
-        p.apertureShape = ApertureShape::Polygon;
-        p.blades = 6;
-        p.roundness = 0.15f;
-        p.rotationDeg = 15.0f;
-        p.displayMode = DisplayMode::Aperture;
-        demos.push_back({"12_aperture_preview.ppm", &flatScene, &flatExt, p});
-    }
-
-    // 13 (opt-in via --hdr): 32-bit float HDR anamorphic scene mirroring AE Test C / C2.
-    ScenePair hdrScene;
-    ExternalInputs hdrExt;
-    if (opts.hdr) {
-        hdrScene = makeHdrStressScene(W, H);
-        hdrExt.depthLayer = &hdrScene.depth;
-        IrisParams p;
-        aliris::applyLensPreset(LensPreset::Anamorphic40, p);
-        p.quality = opts.quality;
-        p.depthSource = DepthSource::ExternalLayer;
-        p.depthMode = DepthMode::Normalized;
-        p.rackFocus = 0.25f;
-        p.blurRadiusPx = 20.0f;
-        p.anamorphicRatio = 2.0f;
-        p.highlightGain = 2.0f;
-        p.bloomAmount = 0.35f;
-        p.mixPercent = 100.0f;
-        demos.push_back({"13_hdr_anamorphic_32f.ppm", &hdrScene, &hdrExt, p});
-    }
-
-    std::cout << "=== CineIris Offline Visual Render Suite ===\n"
+    std::cout << "=== KinoLens Offline Visual Render Suite ===\n"
               << "Resolution: " << W << "x" << H
               << "  Quality samples: " << aliris::samplesForQuality(opts.quality)
-              << "  Output dir: " << opts.outDir.string() << "\n\n";
+              << "  repeat=" << opts.repeat << " warmup=" << opts.warmup
+              << " threads=" << (opts.threads == 0 ? "auto" : std::to_string(opts.threads)) << "\n"
+              << "  PPM dir: " << (opts.noPpm ? "(disabled)" : opts.outDir.string());
+    if (!opts.dumpRawDir.empty()) std::cout << "  Raw dir: " << opts.dumpRawDir.string();
+    std::cout << "\n\n";
 
     std::vector<RenderRecord> records;
     int failures = 0;
     int executed = 0;
-
-    for (const auto& demo : demos) {
-        const std::string fname = demo.filename;
-        if (!opts.filter.empty() && fname.find(opts.filter) == std::string::npos) {
-            continue;
-        }
+    for (const auto& f : ordered) {
+        if (!matchesFilter(f, opts.filter)) continue;
         ++executed;
-        if (!runSingleDemo(fname, opts.outDir, demo.scene->color, *demo.ext, demo.params, records)) {
-            ++failures;
-        }
+        if (!runSingleDemo(f, opts, records)) ++failures;
     }
 
-    // 10: Focus breathing near vs far split-frame comparison
-    const std::string breathingName = "10_breathing_near_vs_far.ppm";
-    if (opts.filter.empty() || breathingName.find(opts.filter) != std::string::npos) {
-        ++executed;
-        IrisParams pNear = baseParams();
-        pNear.depthSource = DepthSource::FlatPlane;
-        pNear.blurRadiusPx = 0.0f;
-        pNear.highlightGain = 1.0f;
-        pNear.rimIntensity = 0.0f;
-        pNear.bloomAmount = 0.0f;
-        pNear.breathingEnabled = true;
-        pNear.breathingAmount = 0.35f;
-        pNear.breathingX = 1.0f;
-        pNear.breathingY = 1.0f;
-        pNear.focusNearM = 0.85f;
-        pNear.focusFarM = 8.0f;
-        pNear.focusDistanceM = pNear.focusNearM;
-        pNear.rackFocus = 0.0f;
-
-        IrisParams pFar = pNear;
-        pFar.focusDistanceM = pFar.focusFarM;
-        pFar.rackFocus = 1.0f;
-
-        RenderStats statsNear;
-        RenderStats statsFar;
-        const auto t0 = std::chrono::steady_clock::now();
-        FloatImage imgNear = aliris::renderIrisFrame(gridScene.color, gridExt, pNear,
-                                                     makeContext(gridScene.color, pNear), &statsNear);
-        FloatImage imgFar = aliris::renderIrisFrame(gridScene.color, gridExt, pFar,
-                                                    makeContext(gridScene.color, pFar), &statsFar);
-        const auto t1 = std::chrono::steady_clock::now();
-        const double wallMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
-
-        // Stitch left half (near focus) and right half (far focus) with a 2px white divider.
-        FloatImage stitched(W, H, {0.0f, 0.0f, 0.0f, 1.0f});
-        const int mid = W / 2;
-        for (int y = 0; y < H; ++y) {
-            for (int x = 0; x < W; ++x) {
-                if (x == mid || x == mid - 1) {
-                    stitched.at(x, y) = {1.0f, 1.0f, 1.0f, 1.0f};
-                } else if (x < mid) {
-                    stitched.at(x, y) = imgNear.sampleBilinear(static_cast<float>(x) * 2.0f, static_cast<float>(y));
-                } else {
-                    stitched.at(x, y) = imgFar.sampleBilinear(static_cast<float>(x - mid) * 2.0f, static_cast<float>(y));
-                }
-            }
-        }
-
-        const std::filesystem::path outPath = opts.outDir / breathingName;
-        const bool wrote = writePPM(outPath, stitched, false);
-        const float meanLuma = aliris_test::averageLuminance(stitched);
-        const bool finite = aliris_test::allFinite(stitched) && !stitched.empty();
-        const double elapsed = (statsNear.elapsedMs + statsFar.elapsedMs > 0.0)
-                                   ? (statsNear.elapsedMs + statsFar.elapsedMs)
-                                   : wallMs;
-
-        RenderRecord rec;
-        rec.name = breathingName;
-        rec.width = stitched.width;
-        rec.height = stitched.height;
-        rec.samples = statsNear.samplesUsed + statsFar.samplesUsed;
-        rec.elapsedMs = elapsed;
-        rec.meanLuma = meanLuma;
-        rec.finite = finite;
-        rec.wrote = wrote;
-        records.push_back(rec);
-
-        std::cout << "  [" << (finite && wrote ? "OK" : "FAIL") << "] "
-                  << std::left << std::setw(34) << breathingName
-                  << " " << stitched.width << "x" << stitched.height
-                  << "  samples=" << std::setw(4) << rec.samples
-                  << "  elapsed=" << std::fixed << std::setprecision(2) << std::setw(8) << elapsed << " ms"
-                  << "  mean_luma=" << std::setprecision(4) << meanLuma
-                  << "  finite=" << (finite ? "YES" : "NO")
-                  << "  -> " << outPath.string() << "\n";
-        if (!(finite && wrote)) ++failures;
-    }
-
-    double totalMs = 0.0;
-    for (const auto& r : records) totalMs += r.elapsedMs;
-
+    const double totalMs = [&]() {
+        double s = 0.0;
+        for (const auto& r : records) s += r.elapsedMs;
+        return s;
+    }();
     std::cout << "\nSummary: " << records.size() << "/" << executed
-              << " renders written, failures=" << failures
-              << ", total_elapsed=" << std::fixed << std::setprecision(2) << totalMs << " ms\n";
+              << " renders succeeded (PPM + raw), failures=" << failures
+              << ", sum_of_median_wall_ms=" << std::fixed << std::setprecision(2) << totalMs << " ms\n";
+
+    if (!opts.dumpRawDir.empty()) {
+        std::ofstream m(opts.dumpRawDir / "manifest.txt", std::ios::trunc);
+        m << "format=KLRW001\n"
+          << "width=" << opts.width << "\n"
+          << "height=" << opts.height << "\n"
+          << "quality=" << static_cast<int>(opts.quality) << "\n"
+          << "samples=" << aliris::samplesForQuality(opts.quality) << "\n"
+          << "quality_explicit=" << (opts.qualityExplicitlySet ? 1 : 0) << "\n"
+          << "threads=" << opts.threads << "\n"
+          << "complete_suite=" << (opts.filter.empty() && opts.benchCases.empty() ? 1 : 0) << "\n"
+          << "v2_scenes=" << (opts.v2Scenes ? 1 : 0) << "\n";
+        for (const auto& r : records) {
+            if (r.dumpedRaw) m << "stem=" << r.stem << "\n";
+        }
+    }
+
+    bool statsOk = writeStatsFile(opts.statsFile, records);
+    if (!statsOk) std::cerr << "Failed to write --stats-file " << opts.statsFile << "\n";
 
     bool sanityOk = true;
     if (opts.bitdepthSanity) {
         sanityOk = runBitDepthSanity(W, H, opts.quality, opts.parityTolPct);
     }
-    return (failures == 0 && executed > 0 && sanityOk) ? 0 : 1;
+    aliris::detail::setThreadCountOverride(0);
+    return (failures == 0 && executed > 0 && statsOk && sanityOk) ? 0 : 1;
 }

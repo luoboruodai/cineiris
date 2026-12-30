@@ -3,6 +3,7 @@
 // Public contract (renderIrisFrame, RenderStats) lives in module_interfaces.h.
 
 #include "core/module_interfaces.h"
+#include "core/render_executor.h"
 
 #include <algorithm>
 #include <atomic>
@@ -18,6 +19,9 @@ namespace detail {
 
 // Hard upper bound on worker threads to avoid oversubscription on high-core hosts.
 inline constexpr int kMaxRenderThreads = 16;
+// Default (unpinned) auto budget: capped at 8 participants so P/E-core hybrids and
+// After Effects Multi-Frame Rendering callers do not oversubscribe the host.
+inline constexpr int kAutoRenderThreads = 8;
 
 // Finite ceiling for sanitized HDR color channels. Far above any physical scene
 // luminance (EXR sun ~1e5-1e7) while keeping sums of thousands of taps and float
@@ -51,7 +55,7 @@ inline int resolveThreadCount(int workItems) {
     }
     const unsigned int hw = std::thread::hardware_concurrency();
     const int capped = static_cast<int>(
-        std::clamp(hw == 0u ? 4u : hw, 2u, static_cast<unsigned int>(kMaxRenderThreads)));
+        std::clamp(hw == 0u ? 4u : hw, 2u, static_cast<unsigned int>(kAutoRenderThreads)));
     return std::max(1, std::min(capped, workItems));
 }
 
@@ -136,63 +140,14 @@ inline PixelF sampleBilinearPremul(const FloatImage& img, float x, float y) {
             sanitizeChannel(p.b / p.a), p.a};
 }
 
-// Execute fn(begin, end) over [0, count) split into `numThreads` disjoint chunks.
-// Exceptions from any chunk are captured and rethrown on the calling thread after
-// all workers join; if thread creation itself throws, the main thread runs every
-// unscheduled chunk so no work is silently dropped.
+// Execute fn(begin, end) over [0, count) in disjoint aligned spans using the shared
+// bounded executor (caller participates; helper slots leased without waiting for a
+// minimum; inline execution when saturated, nested, or on worker resource failure).
+// Exceptions from any span are captured and rethrown on the calling thread after
+// all leased jobs drain; source-compatible for all core modules and test overrides.
 template <typename Fn>
 void parallelForChunks(int count, int numThreads, Fn&& fn) {
-    if (count <= 0) return;
-    const int threads = std::clamp(numThreads, 1, std::min(count, kMaxRenderThreads));
-    if (threads <= 1) {
-        fn(0, count);
-        return;
-    }
-
-    std::mutex errMutex;
-    std::exception_ptr firstError;
-    auto runChunk = [&](int begin, int end) {
-        if (begin >= end) return;
-        try {
-            fn(begin, end);
-        } catch (...) {
-            std::lock_guard<std::mutex> lock(errMutex);
-            if (!firstError) firstError = std::current_exception();
-        }
-    };
-
-    std::vector<std::thread> workers;
-    ThreadJoinGuard joinGuard{workers};
-    try {
-        workers.reserve(static_cast<size_t>(threads - 1));
-    } catch (...) {
-        runChunk(0, count);
-        if (firstError) std::rethrow_exception(firstError);
-        return;
-    }
-
-    const int mainEnd = count / threads;
-    int nextUnscheduled = mainEnd;
-    try {
-        for (int t = 1; t < threads; ++t) {
-            const int begin = static_cast<int>((static_cast<int64_t>(count) * t) / threads);
-            const int end = static_cast<int>((static_cast<int64_t>(count) * (t + 1)) / threads);
-            if (begin < end) {
-                workers.emplace_back([&runChunk, begin, end]() { runChunk(begin, end); });
-            }
-            nextUnscheduled = end;
-        }
-    } catch (...) {
-        runChunk(0, mainEnd);
-        runChunk(nextUnscheduled, count);
-        for (std::thread& w : workers) w.join();
-        if (firstError) std::rethrow_exception(firstError);
-        return;
-    }
-
-    runChunk(0, mainEnd);
-    for (std::thread& w : workers) w.join();
-    if (firstError) std::rethrow_exception(firstError);
+    parallelForChunksBounded(count, numThreads, std::forward<Fn>(fn));
 }
 
 }  // namespace detail

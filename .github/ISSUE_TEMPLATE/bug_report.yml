@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for helping improve **CineIris**!
+        Thanks for helping improve **KinoLens**!
         Please fill in the fields below in English or 中文 — either is fine.
 
         感谢反馈！中英文填写均可。请尽量附上可复现步骤与截图。
@@ -27,7 +27,7 @@ body:
       description: "Minimal steps or parameter values that trigger the issue. / 最小复现步骤与参数设置。"
       placeholder: |
         1. New 1920x1080 comp, 32-bpc
-        2. Add Adjustment Layer, apply CineIris
+        2. Add Adjustment Layer, apply KinoLens (or legacy CineIris if relevant)
         3. Set Aperture Shape = Polygon, Blade Count = 6, Swirl = 1.4
         4. ...
     validations:
@@ -36,8 +36,8 @@ body:
   - type: input
     id: ae_version
     attributes:
-      label: "After Effects and CineIris versions / AE 与插件版本"
-      placeholder: "AE 26.5.4, CineIris v1.0.0"
+      label: "After Effects and KinoLens/CineIris versions / AE 与插件版本"
+      placeholder: "AE 26.5.4, KinoLens v2.0.0 (matchName KinoLens_CinemaLens)"
     validations:
       required: true
 

@@ -1,7 +1,7 @@
-// CineIris for After Effects — Native C++17 Plugin Entry Point (Seat 7: ae-bridge)
+// KinoLens for After Effects — Native C++17 Plugin Entry Point (Seat 7: ae-bridge)
 // Host bridge for aliris::renderIrisFrame:
 //  * PiPL identity & flags (ali_iris_identity.h / ali_iris.r)
-//  * PF_Cmd_PARAMS_SETUP: all 67 parameters in exact ParamID order (ae_params.h)
+//  * PF_Cmd_PARAMS_SETUP: all 89 explicit parameters in exact ParamID order (ae_params.h)
 //  * PF_Cmd_USER_CHANGED_PARAM / PF_Cmd_UPDATE_PARAMS_UI: lens presets + bilingual UI (Seat 8)
 //  * PF_Cmd_SMART_PRE_RENDER / PF_Cmd_SMART_RENDER: SmartFX + MFR (PF_OutFlag2_I_AM_THREADSAFE)
 //  * PF_Cmd_RENDER: legacy fallback (8/16/32-bpc)
@@ -43,7 +43,13 @@
 
 // ---- Compile-time verification of PiPL identity constants against AE SDK headers ----
 static_assert(sizeof(ALI_NAME) <= PF_MAX_EFFECT_NAME_LEN, "Effect name exceeds AE limit");
-static_assert(ALI_VERSION == PF_VERSION(1, 0, 0, PF_Stage_RELEASE, 0), "PiPL version mismatch");
+static_assert(sizeof(ALI_NAME) - 1 == 27 && sizeof(ALI_NAME) <= 32,
+              "KinoLens display name must be 27 UTF-8 bytes and fit PF_ParamDef::name");
+static_assert(ALI_MATCH != nullptr, "Match name must be defined");
+static_assert(ALI_VERSION == 0x00100600, "Packed v2.0.0 version must be 0x00100600");
+static_assert(ALI_VERSION == PF_VERSION(2, 0, 0, PF_Stage_RELEASE, 0), "PiPL version mismatch");
+static_assert(aliris::PARAM_COUNT == 90, "v2 param table must have 90 slots (IDs 0..89)");
+static_assert(aliris::PARAM_GRP_FILM_END == 89, "Last explicit param must be ID 89");
 static_assert(ALI_FLAGS == (PF_OutFlag_DEEP_COLOR_AWARE | PF_OutFlag_SEND_UPDATE_PARAMS_UI),
               "ALI_FLAGS must match AE SDK PF_OutFlag constants");
 static_assert(ALI_FLAGS2 == (PF_OutFlag2_SUPPORTS_SMART_RENDER | PF_OutFlag2_FLOAT_COLOR_AWARE |
@@ -85,6 +91,12 @@ aliris::RenderContext makeRenderContext(const PF_InData* in_data, const aliris::
     ctx.width = input.width;
     ctx.height = input.height;
     ctx.pixelAspect = aliris_ae::pixelAspect(in_data);
+    const double dsx = aliris_ae::downsampleX(in_data);
+    const double dsy = aliris_ae::downsampleY(in_data);
+    const double dsAspect = dsy / dsx;
+    ctx.downsampleAspect = (std::isfinite(dsAspect) && dsAspect > 0.0)
+                               ? static_cast<float>(dsAspect)
+                               : 1.0f;
     ctx.qualitySamples = resolveQualitySamples(in_data->quality == PF_Quality_LO
                                                    ? aliris::QualityLevel::Draft : params.quality);
     ctx.randomSeed = 0xA11715u;
@@ -105,7 +117,7 @@ void setErrorMessage(PF_OutData* out_data, const char* msg) {
         return;
     }
     std::snprintf(out_data->return_msg, sizeof(out_data->return_msg), "%s",
-                  msg ? msg : "CineIris: unexpected error.");
+                  msg ? msg : "KinoLens: unexpected error.");
     out_data->out_flags |= PF_OutFlag_DISPLAY_ERROR_MESSAGE;
 }
 
@@ -160,7 +172,7 @@ PF_Err handleAbout(PF_OutData* out_data) {
         return PF_Err_BAD_CALLBACK_PARAM;
     }
     std::snprintf(out_data->return_msg, sizeof(out_data->return_msg),
-                  "%s\nCineIris Optical Lens Depth of Field / 光学镜头景深\n"
+                  "%s\nKinoLens Optical Lens Depth of Field / 电影光学镜头\n"
                   "Native After Effects Edition (migrated from Nuke AL_Iris 2.1)\n"
                   "8/16/32-bpc, SmartFX + MFR, Adjustment Layers / 调整图层.",
                   ALI_NAME);
@@ -185,14 +197,40 @@ PF_Err handleUserChangedParam(PF_InData* in_data, PF_OutData* out_data, PF_Param
                               PF_UserChangedParamExtra* extra) {
     if (!in_data || !out_data || !extra || !params) return PF_Err_BAD_CALLBACK_PARAM;
     const A_long changedIndex = extra->param_index;
-    if (changedIndex != aliris::PARAM_LENS_PRESET && changedIndex != aliris::PARAM_UI_LANGUAGE)
-        return PF_Err_NONE;
-    auto current = aliris_ae::readIrisParamsFromAE(in_data, params);
-    if (changedIndex == aliris::PARAM_LENS_PRESET && current.lensPreset != aliris::LensPreset::Custom) {
-        aliris::applyLensPreset(current.lensPreset, current);
-        aliris_ae::writeLensPresetToAEParams(params, current);
-        out_data->out_flags |= PF_OutFlag_FORCE_RERENDER;
+
+    // Lens presets apply ONLY on supervised ID 2 edits (never on UPDATE_PARAMS_UI / time changes).
+    if (changedIndex == aliris::PARAM_LENS_PRESET) {
+        auto current = aliris_ae::readIrisParamsFromAE(in_data, params);
+        if (current.lensPreset != aliris::LensPreset::Custom) {
+            aliris::applyLensPreset(current.lensPreset, current);
+            aliris_ae::writeLensPresetToAEParams(params, current);
+            out_data->out_flags |= PF_OutFlag_FORCE_RERENDER;
+        }
+        // Custom (5) intentionally leaves every parameter value untouched.
+        out_data->out_flags |= PF_OutFlag_REFRESH_UI;
+        const PF_Err uiErr = aliris_ui::applyBilingualParamUI(in_data, params, current);
+        return uiErr;
     }
+
+    // Supervised dependent-UI drivers: 1 (language), 9 (blur), 65 (display), 70 (streak),
+    // 72 (ghosts), 73 (veil), 79 (halation), 81 (grain), 87 (letterbox). Time changes arrive
+    // separately via PF_Cmd_UPDATE_PARAMS_UI -> handleUpdateParamsUI (SEND_UPDATE_PARAMS_UI).
+    switch (changedIndex) {
+        case aliris::PARAM_UI_LANGUAGE:
+        case aliris::PARAM_BLUR_RADIUS:
+        case aliris::PARAM_DISPLAY_MODE:
+        case aliris::PARAM_STREAK_AMOUNT:
+        case aliris::PARAM_GHOST_AMOUNT:
+        case aliris::PARAM_VEIL_AMOUNT:
+        case aliris::PARAM_HALATION_AMOUNT:
+        case aliris::PARAM_GRAIN_AMOUNT:
+        case aliris::PARAM_BARS_ASPECT:
+            break;
+        default:
+            return PF_Err_NONE;
+    }
+
+    const auto current = aliris_ae::readIrisParamsFromAE(in_data, params);
     out_data->out_flags |= PF_OutFlag_REFRESH_UI;
     return aliris_ui::applyBilingualParamUI(in_data, params, current);
 }
@@ -443,13 +481,13 @@ ALI_EXPORT PF_Err EffectMain(PF_Cmd cmd, PF_InData* in_data, PF_OutData* out_dat
     } catch (PF_Err err) {
         return err;
     } catch (const std::bad_alloc&) {
-        setErrorMessage(out_data, "CineIris: out of memory while rendering frame.");
+        setErrorMessage(out_data, "KinoLens: out of memory while rendering frame.");
         return PF_Err_OUT_OF_MEMORY;
     } catch (const std::exception& e) {
         setErrorMessage(out_data, e.what());
         return PF_Err_INTERNAL_STRUCT_DAMAGED;
     } catch (...) {
-        setErrorMessage(out_data, "CineIris: unknown C++ exception during host callback.");
+        setErrorMessage(out_data, "KinoLens: unknown C++ exception during host callback.");
         return PF_Err_INTERNAL_STRUCT_DAMAGED;
     }
 }

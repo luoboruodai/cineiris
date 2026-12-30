@@ -1,13 +1,19 @@
 #pragma once
-// CineIris for After Effects — Effect Identity & PiPL Constants (Seat 7: ae-bridge)
-// Shared by the Rez PiPL resource (ali_iris.r) and the C++ entry point (ae_effect.cpp).
-// Keep this file preprocessor-only (valid under `clang -E -x c` for Rez).
+// KinoLens for After Effects — Effect Identity & PiPL Constants
+// Keep this file preprocessor-only for the Rez resource and the C++ entry point.
 
-#define ALI_NAME "CineIris 电影光学景深"
-#define ALI_MATCH "CineIris_OpticalDoF"
-#define ALI_CATEGORY "CineIris"
+#define ALI_NAME "KinoLens 电影光学镜头"
+#define ALI_MATCH "KinoLens_CinemaLens"
+#define ALI_CATEGORY "KinoLens"
 #define ALI_ENTRY "EffectMain"
-#define ALI_VERSION 0x00080600
+#define ALI_BUNDLE_ID "com.luoboruodai.kinolens"
+
+// Rez and make_pipl.py need the packed integer without SDK casts or enums.
+#if defined(__cplusplus) && defined(PF_VERSION)
+#define ALI_VERSION PF_VERSION(2, 0, 0, PF_Stage_RELEASE, 0)
+#else
+#define ALI_VERSION 0x00100600
+#endif
 
 // PF_OutFlag_DEEP_COLOR_AWARE (1<<25) | PF_OutFlag_SEND_UPDATE_PARAMS_UI (1<<26)
 // Deliberately omits PF_OutFlag_PIX_INDEPENDENT (DoF needs neighborhood sampling)

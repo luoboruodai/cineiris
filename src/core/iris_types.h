@@ -1,5 +1,5 @@
 #pragma once
-// CineIris for After Effects — Shared Core Types (Master-owned contract)
+// KinoLens for After Effects — Shared Core Types (Master-owned contract)
 // Pure C++17, zero AE SDK dependency so all optical modules can be unit-tested offline.
 
 #include <algorithm>
@@ -122,7 +122,23 @@ enum class LensPreset : int {
     Petzval85 = 2,
     Anamorphic40 = 3,
     VintagePrime35 = 4,
-    Custom = 5
+    Custom = 5,
+    CinemaScope = 6
+};
+
+enum class PupilProfile : int {
+    Native = 1,
+    Soft = 2,
+    Ring = 3
+};
+
+enum class BarsAspect : int {
+    Off = 1,
+    Flat185 = 2,
+    Univisium200 = 3,
+    Scope239 = 4,
+    Ultra276 = 5,
+    Custom = 6
 };
 
 enum class DepthSource : int {
@@ -232,6 +248,35 @@ struct IrisParams {
     QualityLevel quality = QualityLevel::Preview;
     DisplayMode displayMode = DisplayMode::Beauty;
     float mixPercent = 100.0f;      // 0..100
+
+    // 7. Cinema Optics
+    PupilProfile pupilProfile = PupilProfile::Native;
+    float streakAmount = 0.0f;      // 0..2
+    float streakLength = 0.15f;     // 0.01..0.50, fraction of frame width
+    float ghostAmount = 0.0f;       // 0..1
+    float veilAmount = 0.0f;        // 0..1
+    float flareThreshold = 0.8f;    // 0..8, scene luminance
+    Color3 coatingTint{128.0f / 255.0f, 191.0f / 255.0f, 1.0f};
+    float vignetteStops = 0.0f;     // 0..4 EV at farthest corner
+
+    // 8. Film & Framing
+    float halationAmount = 0.0f;    // 0..1
+    float halationRadiusPx = 6.0f;  // 1..64 full-res px, scaled once by the host
+    float grainAmount = 0.0f;       // 0..0.2, midtone RMS
+    float grainSizePx = 1.5f;      // 1..8 full-res px, scaled once by the host
+    float grainChroma = 0.15f;     // 0..1, independent channel fraction
+    int grainSeed = 1;             // 0..65535, keyframe for changing grain
+    float rolloff = 0.0f;          // 0..1
+    float blackPoint = 0.0f;       // -0.1..0.1
+    BarsAspect barsAspect = BarsAspect::Off;
+    float customAspect = 2.39f;    // 1..4, display width / height
+};
+
+// Frame-local, normalized after pupil weighting. The chief ray is entry zero.
+struct PupilTap {
+    Vec2 uv{};
+    float weight = 0.0f;
+    float radius = 0.0f;  // min(1, hypot(uv.x, uv.y)) for aberrations
 };
 
 // Frame-level render context (thread-safe, immutable during render).
@@ -241,6 +286,7 @@ struct RenderContext {
     float pixelAspect = 1.0f;
     int qualitySamples = 96;        // Resolved sample count from QualityLevel
     uint32_t randomSeed = 0xA11715u;
+    float downsampleAspect = 1.0f;  // downsample_y / downsample_x for v2 display geometry
 };
 
 // Optional external inputs provided by AE bridge (may be empty if not connected).

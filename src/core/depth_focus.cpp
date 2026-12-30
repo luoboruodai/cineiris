@@ -3,6 +3,8 @@
 
 #include "core/depth_focus.h"
 
+#include "core/render_pipeline.h"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -202,41 +204,49 @@ void parabolicDilate1D(const float* src, float* dst, int n, double k,
 // Separable 2D Euclidean parabolic dilation. Clamping negatives to 0 between passes is
 // exact because subtracting a non-negative quadratic term can never lift a non-positive
 // candidate above 0.
-void parabolicDilate2D(const ScalarField& src, double k, ScalarField& dst) {
+void parabolicDilate2D(const ScalarField& src, double k, ScalarField& dst, int numThreads) {
     const int w = src.width;
     const int h = src.height;
     dst = ScalarField(w, h, 0.0f);
     if (src.empty()) return;
     if (!(k > 0.0) || !std::isfinite(k)) {
-        for (size_t i = 0; i < src.data.size(); ++i) {
-            dst.data[i] = (std::isfinite(src.data[i]) && src.data[i] > 0.0f) ? src.data[i] : 0.0f;
-        }
+        detail::parallelForChunks(static_cast<int>(src.data.size()), numThreads, [&](int i0, int i1) {
+            for (int i = i0; i < i1; ++i) {
+                dst.data[static_cast<size_t>(i)] =
+                    (std::isfinite(src.data[static_cast<size_t>(i)]) && src.data[static_cast<size_t>(i)] > 0.0f)
+                        ? src.data[static_cast<size_t>(i)] : 0.0f;
+            }
+        });
         return;
     }
 
     ScalarField tmp(w, h, 0.0f);
-    const int maxDim = std::max(w, h);
-    std::vector<float> lineIn(static_cast<size_t>(maxDim), 0.0f);
-    std::vector<float> lineOut(static_cast<size_t>(maxDim), 0.0f);
-    std::vector<int> v;
-    std::vector<double> z;
-    v.reserve(static_cast<size_t>(maxDim));
-    z.reserve(static_cast<size_t>(maxDim) + 1);
-
-    for (int y = 0; y < h; ++y) {
-        const float* row = &src.data[static_cast<size_t>(y) * static_cast<size_t>(w)];
-        float* outRow = &tmp.data[static_cast<size_t>(y) * static_cast<size_t>(w)];
-        parabolicDilate1D(row, outRow, w, k, v, z);
-    }
-    for (int x = 0; x < w; ++x) {
-        for (int y = 0; y < h; ++y) {
-            lineIn[static_cast<size_t>(y)] = tmp.at(x, y);
+    // Independent rows with private envelope storage per claimed span.
+    detail::parallelForChunks(h, numThreads, [&](int y0, int y1) {
+        std::vector<int> v(static_cast<size_t>(w));
+        std::vector<double> z(static_cast<size_t>(w) + 1);
+        for (int y = y0; y < y1; ++y) {
+            const float* row = &src.data[static_cast<size_t>(y) * static_cast<size_t>(w)];
+            float* outRow = &tmp.data[static_cast<size_t>(y) * static_cast<size_t>(w)];
+            parabolicDilate1D(row, outRow, w, k, v, z);
         }
-        parabolicDilate1D(lineIn.data(), lineOut.data(), h, k, v, z);
-        for (int y = 0; y < h; ++y) {
-            dst.at(x, y) = lineOut[static_cast<size_t>(y)];
+    });
+    // Independent columns with private line/envelope storage per claimed span.
+    detail::parallelForChunks(w, numThreads, [&](int x0, int x1) {
+        std::vector<float> lineIn(static_cast<size_t>(h), 0.0f);
+        std::vector<float> lineOut(static_cast<size_t>(h), 0.0f);
+        std::vector<int> v(static_cast<size_t>(h));
+        std::vector<double> z(static_cast<size_t>(h) + 1);
+        for (int x = x0; x < x1; ++x) {
+            for (int y = 0; y < h; ++y) {
+                lineIn[static_cast<size_t>(y)] = tmp.at(x, y);
+            }
+            parabolicDilate1D(lineIn.data(), lineOut.data(), h, k, v, z);
+            for (int y = 0; y < h; ++y) {
+                dst.at(x, y) = lineOut[static_cast<size_t>(y)];
+            }
         }
-    }
+    });
 }
 
 }  // namespace
@@ -275,7 +285,9 @@ ScalarField extractNormalizedDepth(const FloatImage& input,
         flatTarget = (mode == DepthMode::NegativeZ) ? (1.0f - postTarget) : postTarget;
     }
 
-    for (int y = 0; y < h; ++y) {
+    const int numThreads = detail::resolveThreadCount(h);
+    detail::parallelForChunks(h, numThreads, [&](int y0, int y1) {
+      for (int y = y0; y < y1; ++y) {
         for (int x = 0; x < w; ++x) {
             float raw = 0.5f;
             bool rawIsMeters = false;
@@ -326,7 +338,8 @@ ScalarField extractNormalizedDepth(const FloatImage& input,
                                  ? static_cast<float>(std::clamp(scaled, 0.0, 1.0))
                                  : 0.5f;
         }
-    }
+      }
+    });
 
     return depth;
 }
@@ -370,59 +383,85 @@ DepthFocusOutput computeDepthAndCoC(const FloatImage& input,
     const float cxNorm = finiteOr(params.opticCenterX, 0.5f);
     const float cyNorm = finiteOr(params.opticCenterY, 0.5f);
 
+    const int numThreads = detail::resolveThreadCount(h);
+
     // 1. Base signed CoC (pre-spread) from depth, Petzval field curvature, and focus band.
     ScalarField rawCoc(w, h, 0.0f);
+    std::vector<float> rowPeakFg(static_cast<size_t>(h), 0.0f);
+    std::vector<float> rowPeakBg(static_cast<size_t>(h), 0.0f);
+    detail::parallelForChunks(h, numThreads, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            float rowFg = 0.0f;
+            float rowBg = 0.0f;
+            for (int x = 0; x < w; ++x) {
+                const float depth = out.normalizedDepth.at(x, y);
+                float effectiveFocus = baseFocus;
+                if (curvature != 0.0f) {
+                    const float r2 = normalizedRadiusSquared(x, y, w, h, cxNorm, cyNorm);
+                    effectiveFocus = std::clamp(baseFocus + curvature * 0.35f * r2, 0.0f, 1.0f);
+                }
+
+                const float banded = applySmoothFocusBand(depth - effectiveFocus, focusBand);
+                float cocPx = 0.0f;
+                if (banded < 0.0f) {
+                    // Normalize against available foreground depth range (floored to avoid
+                    // singular amplification when focus sits very close to 0).
+                    const float fgRange = std::max(0.25f, effectiveFocus - halfBand);
+                    cocPx = -std::min(1.0f, (-banded) / fgRange) * maxFgPx;
+                    rowFg = std::max(rowFg, -cocPx);
+                } else if (banded > 0.0f) {
+                    const float bgRange = std::max(0.25f, (1.0f - effectiveFocus) - halfBand);
+                    cocPx = std::min(1.0f, banded / bgRange) * maxBgPx;
+                    rowBg = std::max(rowBg, cocPx);
+                }
+                rawCoc.at(x, y) = cocPx;
+                out.cocSigned.at(x, y) = cocPx;
+            }
+            rowPeakFg[static_cast<size_t>(y)] = rowFg;
+            rowPeakBg[static_cast<size_t>(y)] = rowBg;
+        }
+    });
     float peakFgPx = 0.0f;
     float peakBgPx = 0.0f;
     for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
-            const float depth = out.normalizedDepth.at(x, y);
-            float effectiveFocus = baseFocus;
-            if (curvature != 0.0f) {
-                const float r2 = normalizedRadiusSquared(x, y, w, h, cxNorm, cyNorm);
-                effectiveFocus = std::clamp(baseFocus + curvature * 0.35f * r2, 0.0f, 1.0f);
-            }
-
-            const float banded = applySmoothFocusBand(depth - effectiveFocus, focusBand);
-            float cocPx = 0.0f;
-            if (banded < 0.0f) {
-                // Normalize against available foreground depth range (floored to avoid
-                // singular amplification when focus sits very close to 0).
-                const float fgRange = std::max(0.25f, effectiveFocus - halfBand);
-                cocPx = -std::min(1.0f, (-banded) / fgRange) * maxFgPx;
-                peakFgPx = std::max(peakFgPx, -cocPx);
-            } else if (banded > 0.0f) {
-                const float bgRange = std::max(0.25f, (1.0f - effectiveFocus) - halfBand);
-                cocPx = std::min(1.0f, banded / bgRange) * maxBgPx;
-                peakBgPx = std::max(peakBgPx, cocPx);
-            }
-            rawCoc.at(x, y) = cocPx;
-            out.cocSigned.at(x, y) = cocPx;
-        }
+        peakFgPx = std::max(peakFgPx, rowPeakFg[static_cast<size_t>(y)]);
+        peakBgPx = std::max(peakBgPx, rowPeakBg[static_cast<size_t>(y)]);
     }
 
     // 2. Foreground spread: bleed out-of-focus near objects softly over sharper / farther
     //    pixels behind them using Euclidean parabolic dilation up to ~0.5 * blurRadiusPx.
     if (params.spreadForeground && peakFgPx > 0.0f) {
         ScalarField fgMag(w, h, 0.0f);
-        for (size_t i = 0; i < count; ++i) {
-            fgMag.data[i] = std::max(0.0f, -rawCoc.data[i]);
-        }
+        detail::parallelForChunks(h, numThreads, [&](int y0, int y1) {
+            for (int y = y0; y < y1; ++y) {
+                const size_t row = static_cast<size_t>(y) * static_cast<size_t>(w);
+                for (int x = 0; x < w; ++x) {
+                    fgMag.data[row + static_cast<size_t>(x)] =
+                        std::max(0.0f, -rawCoc.data[row + static_cast<size_t>(x)]);
+                }
+            }
+        });
         const double spreadRadius = std::clamp(static_cast<double>(maxBlur) * 0.5, 0.5, 1.0e5);
         const double k = static_cast<double>(maxFgPx) / (spreadRadius * spreadRadius);
         ScalarField fgSpread;
-        parabolicDilate2D(fgMag, k, fgSpread);
-        for (size_t i = 0; i < count; ++i) {
-            const float spreadPx = std::min(fgSpread.data[i], maxFgPx);
-            // Only pixels actually reached by spreading foreground (spreadPx > 0) may be
-            // claimed as foreground. Without this guard, any background pixel
-            // (cocSigned > 0) satisfies `spreadPx (>= 0) > -cocSigned`, which wiped
-            // background CoC to zero across the whole frame whenever a single
-            // foreground pixel existed anywhere in the image.
-            if (spreadPx > 1e-4f && spreadPx > -out.cocSigned.data[i]) {
-                out.cocSigned.data[i] = -spreadPx;
+        parabolicDilate2D(fgMag, k, fgSpread, numThreads);
+        detail::parallelForChunks(h, numThreads, [&](int y0, int y1) {
+            for (int y = y0; y < y1; ++y) {
+                const size_t row = static_cast<size_t>(y) * static_cast<size_t>(w);
+                for (int x = 0; x < w; ++x) {
+                    const size_t i = row + static_cast<size_t>(x);
+                    const float spreadPx = std::min(fgSpread.data[i], maxFgPx);
+                    // Only pixels actually reached by spreading foreground (spreadPx > 0) may be
+                    // claimed as foreground. Without this guard, any background pixel
+                    // (cocSigned > 0) satisfies `spreadPx (>= 0) > -cocSigned`, which wiped
+                    // background CoC to zero across the whole frame whenever a single
+                    // foreground pixel existed anywhere in the image.
+                    if (spreadPx > 1e-4f && spreadPx > -out.cocSigned.data[i]) {
+                        out.cocSigned.data[i] = -spreadPx;
+                    }
+                }
             }
-        }
+        });
     }
 
     // 3. Edge protection: keep in-focus foreground silhouettes razor sharp and damp
@@ -431,66 +470,87 @@ DepthFocusOutput computeDepthAndCoC(const FloatImage& input,
         const float sharpEps = std::max(1e-4f, maxBlur * 0.02f);
         const float bgBlurThresh = std::max(sharpEps * 2.0f, maxBlur * 0.15f);
         ScalarField seed(w, h, 0.0f);
-        bool anySeed = false;
+        std::vector<uint8_t> rowHasSeed(static_cast<size_t>(h), 0);
 
-        for (int y = 0; y < h; ++y) {
-            for (int x = 0; x < w; ++x) {
-                // Must be locally sharp and not already claimed by spreading foreground.
-                if (std::fabs(rawCoc.at(x, y)) > sharpEps) continue;
-                if (out.cocSigned.at(x, y) < -sharpEps) continue;
-                const float dHere = out.normalizedDepth.at(x, y);
-                bool bordersBlurredBackground = false;
-                for (int dy = -1; dy <= 1 && !bordersBlurredBackground; ++dy) {
-                    for (int dx = -1; dx <= 1; ++dx) {
-                        if (dx == 0 && dy == 0) continue;
-                        const int nx = x + dx;
-                        const int ny = y + dy;
-                        if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
-                        if (rawCoc.at(nx, ny) > bgBlurThresh && dHere < out.normalizedDepth.at(nx, ny)) {
-                            bordersBlurredBackground = true;
-                            break;
+        detail::parallelForChunks(h, numThreads, [&](int y0, int y1) {
+            for (int y = y0; y < y1; ++y) {
+                bool hasSeed = false;
+                for (int x = 0; x < w; ++x) {
+                    // Must be locally sharp and not already claimed by spreading foreground.
+                    if (std::fabs(rawCoc.at(x, y)) > sharpEps) continue;
+                    if (out.cocSigned.at(x, y) < -sharpEps) continue;
+                    const float dHere = out.normalizedDepth.at(x, y);
+                    bool bordersBlurredBackground = false;
+                    for (int dy = -1; dy <= 1 && !bordersBlurredBackground; ++dy) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            if (dx == 0 && dy == 0) continue;
+                            const int nx = x + dx;
+                            const int ny = y + dy;
+                            if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+                            if (rawCoc.at(nx, ny) > bgBlurThresh && dHere < out.normalizedDepth.at(nx, ny)) {
+                                bordersBlurredBackground = true;
+                                break;
+                            }
                         }
                     }
+                    if (bordersBlurredBackground) {
+                        seed.at(x, y) = 1.0f;
+                        hasSeed = true;
+                    }
                 }
-                if (bordersBlurredBackground) {
-                    seed.at(x, y) = 1.0f;
-                    anySeed = true;
-                }
+                rowHasSeed[static_cast<size_t>(y)] = hasSeed ? 1u : 0u;
             }
+        });
+        bool anySeed = false;
+        for (int y = 0; y < h && !anySeed; ++y) {
+            anySeed = (rowHasSeed[static_cast<size_t>(y)] != 0);
         }
 
         if (anySeed) {
             const double guardRadius = std::clamp(static_cast<double>(maxBlur) * 0.2, 1.0, 8.0);
             const double kGuard = 1.0 / (guardRadius * guardRadius);
             ScalarField edgeGuard;
-            parabolicDilate2D(seed, kGuard, edgeGuard);
-            for (size_t i = 0; i < count; ++i) {
-                const float guard = std::clamp(edgeGuard.data[i], 0.0f, 1.0f);
-                if (guard <= 0.0f) continue;
-                float& coc = out.cocSigned.data[i];
-                if (coc > 0.0f) {
-                    coc *= (1.0f - 0.6f * guard);
-                } else if (coc >= -sharpEps) {
-                    coc = 0.0f;
+            parabolicDilate2D(seed, kGuard, edgeGuard, numThreads);
+            detail::parallelForChunks(h, numThreads, [&](int y0, int y1) {
+                for (int y = y0; y < y1; ++y) {
+                    const size_t row = static_cast<size_t>(y) * static_cast<size_t>(w);
+                    for (int x = 0; x < w; ++x) {
+                        const size_t i = row + static_cast<size_t>(x);
+                        const float guard = std::clamp(edgeGuard.data[i], 0.0f, 1.0f);
+                        if (guard <= 0.0f) continue;
+                        float& coc = out.cocSigned.data[i];
+                        if (coc > 0.0f) {
+                            coc *= (1.0f - 0.6f * guard);
+                        } else if (coc >= -sharpEps) {
+                            coc = 0.0f;
+                        }
+                    }
                 }
-            }
+            });
         }
     }
 
     // 4. Derive non-negative CoC radius and normalized foreground weight.
     // Double reciprocal avoids +Inf when blurRadiusPx is a tiny subnormal float.
     const double invMaxFg = (maxFgPx > 0.0f) ? (1.0 / static_cast<double>(maxFgPx)) : 0.0;
-    for (size_t i = 0; i < count; ++i) {
-        float coc = out.cocSigned.data[i];
-        if (!std::isfinite(coc)) coc = 0.0f;
-        coc = std::clamp(coc, -maxFgPx, maxBgPx);
-        out.cocSigned.data[i] = coc;
-        out.cocAbs.data[i] = std::fabs(coc);
-        out.fgSpreadWeight.data[i] =
-            (coc < 0.0f)
-                ? static_cast<float>(std::clamp(-static_cast<double>(coc) * invMaxFg, 0.0, 1.0))
-                : 0.0f;
-    }
+    detail::parallelForChunks(h, numThreads, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const size_t row = static_cast<size_t>(y) * static_cast<size_t>(w);
+            for (int x = 0; x < w; ++x) {
+                const size_t i = row + static_cast<size_t>(x);
+                float coc = out.cocSigned.data[i];
+                if (!std::isfinite(coc)) coc = 0.0f;
+                coc = std::clamp(coc, -maxFgPx, maxBgPx);
+                out.cocSigned.data[i] = coc;
+                out.cocAbs.data[i] = std::fabs(coc);
+                out.fgSpreadWeight.data[i] =
+                    (coc < 0.0f)
+                        ? static_cast<float>(std::clamp(-static_cast<double>(coc) * invMaxFg, 0.0, 1.0))
+                        : 0.0f;
+            }
+        }
+    });
+    (void)count;
 
     return out;
 }

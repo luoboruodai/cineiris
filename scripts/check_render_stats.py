@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pixel-content assertion gate for CineIris (电影光学景深) renders (AE host + offline CLI).
+"""Pixel-content assertion gate for KinoLens (电影光学镜头) renders (AE host + offline CLI).
 
 Why this exists:
   `tests/ae_host_verify.jsx` historically only verified "PNG exists and > 1000 bytes",
@@ -9,11 +9,11 @@ Why this exists:
 Zero third-party dependencies: Python 3 stdlib + ffmpeg (PNG -> rawvideo rgb24).
 Binary PPM (P6) files are decoded natively without ffmpeg.
 
-Offline CLI renderer: `./build/cineiris_cli_render --out-dir build/renders`
+Offline CLI renderer: `./build/kinolens_cli_render --out-dir build/renders`
 (default output directory when run from the repo root: `work/renders`).
 
 Usage:
-  ./build/cineiris_cli_render --out-dir build/renders
+  ./build/kinolens_cli_render --out-dir build/renders
   python3 scripts/check_render_stats.py build/renders
   python3 scripts/check_render_stats.py work/renders --pattern '[0-9][0-9]_*.ppm'
   python3 scripts/check_render_stats.py work/ae_host/ae_0*.png
@@ -77,7 +77,7 @@ def resolve_ffmpeg(explicit=None):
     candidates = []
     if explicit:
         candidates.append(explicit)
-    env_ff = os.environ.get("CINEIRIS_FFMPEG") or os.environ.get("ALIRIS_FFMPEG")
+    env_ff = os.environ.get("KINOLENS_FFMPEG") or os.environ.get("CINEIRIS_FFMPEG") or os.environ.get("ALIRIS_FFMPEG")
     if env_ff:
         candidates.append(env_ff)
     candidates.append("/opt/homebrew/bin/ffmpeg")
@@ -479,7 +479,7 @@ def print_table(rows):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description="Pixel-content assertion gate for CineIris renders (catches near-black / flat / parity regressions)."
+        description="Pixel-content assertion gate for KinoLens renders (catches near-black / flat / parity regressions)."
     )
     ap.add_argument("paths", nargs="*", help="PNG/PPM files and/or directories to scan")
     ap.add_argument("--expect", help="JSON expectations file (per-image rules, pairwise diffs, parity groups)")
@@ -638,7 +638,7 @@ def main(argv=None):
             image_failures.append(f"{p.name}: {f}")
 
     if not args.quiet:
-        print("=== CineIris Render Pixel Statistics ===")
+        print("=== KinoLens Render Pixel Statistics ===")
         print_table(table_rows)
         print()
 
