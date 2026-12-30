@@ -318,14 +318,18 @@ def evaluate_image(stats, role, cfg, overrides):
     unless explicitly overridden per image or via --min-unique.
     """
     failures = []
-    min_max = cfg["min_max"]
+    min_max = float(overrides["min_max"]) if overrides.get("min_max") is not None else cfg["min_max"]
     if stats["max_val"] < min_max:
         failures.append(
             f"max={stats['max_val']} < {min_max:g} (near-black/broken render; "
             f"mean={stats['mean_luma']:.1f}, nb={stats['near_black_pct']:.1f}%)"
         )
 
-    max_nb = cfg["max_near_black_pct"]
+    max_nb = (
+        float(overrides["max_near_black_pct"])
+        if overrides.get("max_near_black_pct") is not None
+        else cfg["max_near_black_pct"]
+    )
     if stats["near_black_pct"] > max_nb:
         failures.append(f"near_black={stats['near_black_pct']:.1f}% > {max_nb:g}%")
 

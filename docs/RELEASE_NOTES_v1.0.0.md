@@ -63,20 +63,21 @@ shasum -a 256 -c SHA256SUMS.txt
 
 ## Verification status · 验证状态
 
-Host results below come from real After Effects 2026 v26.5.4 (`26.5.4x3`) runs (12/12 verification steps, 8/8 renders) performed on the pre-rename build; the renamed `CineIris.plugin` v1.0.0 bundle is being re-verified in the unified release build.
-下表中的宿主结果来自此前 AE 2026 v26.5.4（`26.5.4x3`）真机实测（12/12 步验证、8/8 张渲染通过，基于改名前构建）；改名后的 `CineIris.plugin` v1.0.0 发布包将在统一构建中复核。
+All rows below were measured on the **final `CineIris.plugin` v1.0.0 bundle** on macOS 26.4 (Apple Silicon) with real After Effects 2026 v26.5.4 (`26.5.4x3`).
+下表全部结果均在**最终 `CineIris.plugin` v1.0.0 发布包**上实测（macOS 26.4 Apple Silicon + 真实 After Effects 2026 v26.5.4 `26.5.4x3`）。
 
 | Check / 检查项 | Status / 状态 |
 | --- | --- |
-| macOS Universal build (`arm64` + `x86_64`), PiPL byte-parity, `_EffectMain` export, `Info.plist`, ad-hoc `codesign --verify --strict` / 通用构建、PiPL 字节一致、入口导出、签名 | Pending unified release build / 待统一发布构建复核 |
+| macOS Universal build (`arm64` + `x86_64`), 304-byte PiPL byte-parity, `_EffectMain` export, `Info.plist` (`com.luoboruodai.cineiris` 1.0.0), ad-hoc `codesign --verify --strict` / 通用构建、PiPL 字节一致、入口导出、签名 | Passed / 已通过 |
 | CTest suite (9 suites: core optics, bilingual UI, pixel convert, `test_stress_edge`) / CTest 测试（9 项：核心光学、三语界面、像素转换、压力与边界测试） | Passed — 9/9 in Release build; ASan + UBSan (2.02M+ checks) and TSan runs reported 0 findings (macOS ASan leak detection unsupported) / 已通过 — Release 9/9；ASan+UBSan（202 万+ 检查）与 TSan 零报错 |
+| GitHub Actions `Core CI` (`macos-latest` + `ubuntu-latest`) / 云端 CI 双平台 | Passed / 已通过 |
 | Offline CLI renders (`cineiris_cli_render`) + pixel-statistics gate (`check_render_stats.py`) / 离线 CLI 渲染与像素统计门禁 | Passed — 12/12 finite renders, 12/12 stats checks / 已通过 — 12/12 渲染有限值，12/12 统计通过 |
-| AE 2026 v26.5.4 — Adjustment Layer (identity, Petzval/hex/swirl, CoC & aperture debug) / 调整图层 | Passed / 已通过 |
-| AE 2026 v26.5.4 — Regular footage layer / 普通素材图层 | Passed / 已通过 |
-| AE 2026 v26.5.4 — External depth layer / 外部深度图层 | Passed / 已通过 |
-| AE 2026 v26.5.4 — Trilingual UI (ZH → EN → Bilingual) / 三语界面切换 | Passed / 已通过 |
-| AE 2026 v26.5.4 — 16-bpc & 32-bpc float rendering / 16 位与 32 位浮点渲染 | Passed / 已通过 |
-| AE 2026 v26.5.4 — Keyframed optical breathing / 镜头呼吸关键帧动画 | Passed / 已通过 |
+| AE 2026 v26.5.4 — full host harness (`tests/ae_host_verify.jsx`): 22/22 steps, `app.effects` registration, 37 renders, 24 pixel pairs, 101 host checks → `total_failures=0` / 完整宿主验收脚本 | Passed / 已通过 |
+| AE 2026 v26.5.4 — Adjustment Layer (identity, Petzval/hex/swirl, CoC & aperture debug, parity with regular layer) / 调整图层（含与普通图层逐像素一致性） | Passed / 已通过 |
+| AE 2026 v26.5.4 — Regular footage layer + external depth layer + Heart bokeh + keyframed breathing / 普通图层 + 外部深度层 + 心形焦外 + 呼吸关键帧 | Passed / 已通过 |
+| AE 2026 v26.5.4 — Trilingual UI live switch: 55/55 parameter names change 中文 → English → Bilingual and restore cleanly, 0 garbled / 三语界面 55/55 参数实时切换并还原，零乱码 | Passed / 已通过 |
+| AE 2026 v26.5.4 — 8 / 16 / 32-bpc float rendering (32-bpc verified against an effect-disabled 32-bpc reference, cancelling AE's `saveFrameToPng` 32-bpc 0.1× export scaling) / 8/16/32 位浮点渲染（32 位以同位深关闭效果基准帧对比） | Passed / 已通过 |
+| AE 2026 v26.5.4 — 19-parameter effectivity sweep (17 single + 2 paired A/B: roundness, rim light) / 19 项参数有效性扫描 | Passed / 已通过 |
 
 ## Known limitations · 已知限制
 

@@ -381,6 +381,61 @@ void testSpreadForeground() {
     checkOutputBounds(spread, p.blurRadiusPx);
 }
 
+// Regression: a single small foreground object must NOT wipe out background CoC
+// across the rest of the frame. (Previously `spreadPx (>= 0) > -cocSigned` was
+// always true for background pixels, zeroing background blur whenever any
+// foreground pixel existed — reproduced in real AE with Auto depth + rack=0.03.)
+void testSpreadForegroundPreservesDistantBackgroundCoC() {
+    const int w = 96, h = 64;
+    const FloatImage input = makeForegroundSilhouette(w, h);
+    // Far, strongly defocused background (depth 1.0) with a small near foreground square.
+    FloatImage depthImg(w, h, {1.0f, 1.0f, 1.0f, 1.0f});
+    for (int y = 24; y < 36; ++y) {
+        for (int x = 12; x < 24; ++x) {
+            depthImg.at(x, y) = {0.0f, 0.0f, 0.0f, 1.0f};
+        }
+    }
+
+    IrisParams p;
+    p.depthSource = DepthSource::ExternalLayer;
+    p.depthMode = DepthMode::PositiveZ;
+    p.rackFocus = 0.35f;
+    p.blurRadiusPx = 20.0f;
+    p.focusBand = 0.04f;
+    p.protectEdges = false;
+
+    p.spreadForeground = false;
+    const DepthFocusOutput noSpread = computeDepthAndCoC(input, &depthImg, p, makeCtx(w, h));
+    CHECK(noSpread.cocSigned.at(70, 32) > 10.0f);
+
+    p.spreadForeground = true;
+    const DepthFocusOutput spread = computeDepthAndCoC(input, &depthImg, p, makeCtx(w, h));
+    // Distant background keeps its positive (background) CoC — identical to no-spread.
+    CHECK_NEAR(spread.cocSigned.at(70, 32), noSpread.cocSigned.at(70, 32), 1e-5);
+    CHECK_NEAR(spread.cocSigned.at(90, 5), noSpread.cocSigned.at(90, 5), 1e-5);
+    CHECK(spread.cocAbs.at(70, 32) > 10.0f);
+    // Foreground interior stays negative and still bleeds just outside its edge.
+    CHECK(spread.cocSigned.at(18, 30) < -10.0f);
+    CHECK(spread.cocSigned.at(26, 30) < 0.0f);
+    checkOutputBounds(spread, p.blurRadiusPx);
+
+    // Same scenario with Auto depth + very near rack focus (the exact AE host repro):
+    // top of frame is far (depth ~0.68) and must stay background-blurred even though
+    // the bottom rows fall slightly in front of the focal plane.
+    IrisParams pa;
+    pa.depthSource = DepthSource::AutoLumaGradient;
+    pa.depthMode = DepthMode::PositiveZ;
+    pa.rackFocus = 0.03f;
+    pa.focusBand = 0.04f;
+    pa.blurRadiusPx = 24.0f;
+    pa.spreadForeground = true;
+    FloatImage darkScene(w, h, {0.03f, 0.03f, 0.05f, 1.0f});
+    const DepthFocusOutput autoOut = computeDepthAndCoC(darkScene, nullptr, pa, makeCtx(w, h));
+    CHECK(autoOut.cocSigned.at(w / 2, 2) > 10.0f);
+    CHECK(autoOut.cocSigned.at(w / 2, h / 2) > 5.0f);
+    checkOutputBounds(autoOut, pa.blurRadiusPx);
+}
+
 void testProtectEdges() {
     const int w = 64, h = 64;
     const FloatImage input = makeForegroundSilhouette(w, h);
@@ -1010,6 +1065,7 @@ int main() {
     testLinearMetersMode();
     testFieldCurvature();
     testSpreadForeground();
+    testSpreadForegroundPreservesDistantBackgroundCoC();
     testProtectEdges();
     testEdgeCasesAndRobustness();
     testFlatPlaneAllDepthModesRegression();

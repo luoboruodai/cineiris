@@ -213,10 +213,25 @@
     }
 
     function writeExpectations() {
+        // AE 2026's CompItem.saveFrameToPng exports 32-bpc projects at ~0.1x brightness even
+        // with NO effect applied (verified with an effect-disabled reference frame). Those
+        // exports get a lower absolute brightness floor, and the real 32-bpc check compares
+        // the effected 32-bpc frame against the 32-bpc no-effect reference below.
+        var bpc32Exports = {
+            "ae_08_layer_32bpc_anamorphic.png": true,
+            "ae_08c_layer_32bpc_anamorphic.png": true,
+            "ae_08d_ref_32bpc_nofx.png": true
+        };
         var images = [];
         for (var i = 0; i < expectedRenders.length; i++) {
             var fn = expectedRenders[i];
-            images.push({ file: fn, role: renderRoles[fn] || "beauty" });
+            var entry = { file: fn, role: renderRoles[fn] || "beauty" };
+            if (bpc32Exports[fn]) {
+                entry.min_max = 12;
+                entry.max_near_black_pct = 99.5;
+                entry.min_unique = 6;
+            }
+            images.push(entry);
         }
         var sweepFiles = [];
         for (var s = 0; s < report.sweep.length; s++) {
@@ -262,37 +277,32 @@
                     mean_rel_tol_pct: 5.0
                 },
                 {
-                    name: "main-comp 32bpc vs 16bpc anamorphic brightness parity",
-                    a: "ae_08_layer_32bpc_anamorphic.png",
-                    b: "ae_08_layer_16bpc_anamorphic.png",
-                    mean_rel_tol_pct: 12.0
+                    name: "32bpc effect vs 32bpc no-effect reference (cancels AE saveFrameToPng 0.1x)",
+                    a: "ae_08c_layer_32bpc_anamorphic.png",
+                    b: "ae_08d_ref_32bpc_nofx.png",
+                    mean_rel_tol_pct: 25.0
+                },
+                {
+                    name: "sweep A/B: roundness 0.0 vs 0.95 (same polygon)",
+                    a: "ae_sweep_roundness_a.png",
+                    b: "ae_sweep_roundness_b.png",
+                    min_mad: 0.25
+                },
+                {
+                    name: "sweep A/B: rim_light 0.0 vs 2.5 (same blur/width)",
+                    a: "ae_sweep_rim_light_a.png",
+                    b: "ae_sweep_rim_light_b.png",
+                    min_mad: 0.25
                 }
             ],
             parity_groups: [
                 {
-                    name: "8/16/32-bpc anamorphic parity",
+                    name: "8-bpc vs 16-bpc anamorphic parity",
                     files: [
                         "ae_08a_layer_8bpc_anamorphic.png",
-                        "ae_08b_layer_16bpc_anamorphic.png",
-                        "ae_08c_layer_32bpc_anamorphic.png"
+                        "ae_08b_layer_16bpc_anamorphic.png"
                     ],
                     mean_rel_tol_pct: 12.0
-                },
-                {
-                    name: "main-comp 16/32-bpc anamorphic parity",
-                    files: [
-                        "ae_08_layer_16bpc_anamorphic.png",
-                        "ae_08_layer_32bpc_anamorphic.png"
-                    ],
-                    mean_rel_tol_pct: 12.0
-                },
-                {
-                    name: "legacy 32bpc vs 16bpc anamorphic parity",
-                    files: [
-                        "ae_08b_layer_16bpc_anamorphic.png",
-                        "ae_08_layer_32bpc_anamorphic.png"
-                    ],
-                    mean_rel_tol_pct: 25.0
                 }
             ],
             sweep: {
@@ -663,6 +673,7 @@
     registerExpected("ae_08a_layer_8bpc_anamorphic.png", "beauty");
     registerExpected("ae_08b_layer_16bpc_anamorphic.png", "beauty");
     registerExpected("ae_08c_layer_32bpc_anamorphic.png", "beauty");
+    registerExpected("ae_08d_ref_32bpc_nofx.png", "identity");
     registerExpected("ae_09_adj_parity.png", "beauty");
     registerExpected("ae_10_reg_parity.png", "beauty");
     registerExpected("ae_sweep_base.png", "beauty");
@@ -673,7 +684,6 @@
         { key: "blur_radius", id: P.BLUR_RADIUS, val: 32.0, pre: [] },
         { key: "iris_shape", id: P.IRIS_SHAPE, val: SHAPE_HEART, pre: [] },
         { key: "blades", id: P.BLADES, val: 3, pre: [[P.IRIS_SHAPE, SHAPE_POLYGON]] },
-        { key: "roundness", id: P.ROUNDNESS, val: 1.0, pre: [[P.IRIS_SHAPE, SHAPE_POLYGON]] },
         { key: "rotation", id: P.ROTATION, val: 45.0, pre: [[P.IRIS_SHAPE, SHAPE_POLYGON]] },
         { key: "anamorphic", id: P.ANAMORPHIC, val: 2.2, pre: [] },
         { key: "swirl", id: P.SWIRL, val: 1.5, pre: [] },
@@ -686,12 +696,42 @@
         { key: "enable_breath", id: P.ENABLE_BREATH, val: true, pre: [] },
         { key: "breath_amt", id: P.BREATH_AMT, val: 0.95, pre: [[P.ENABLE_BREATH, true]] },
         { key: "highlight", id: P.HIGHLIGHT, val: 2.5, pre: [] },
-        { key: "rim_light", id: P.RIM_LIGHT, val: 2.0, pre: [] },
         { key: "onion_rings", id: P.ONION_RINGS, val: 1.0, pre: [] },
         { key: "bloom", id: P.BLOOM, val: 0.8, pre: [] }
     ];
+    // Paired A/B cases: only ONE parameter differs between A and B, so a broken parameter
+    // is guaranteed to fail (a polygon at roundness=1.0 equals the Round baseline, and a
+    // subtle rim at Draft/14px is below the MAD floor — both would be false signals).
+    var SWEEP_PAIRS = [
+        { key: "roundness", id: P.ROUNDNESS,
+          pre: [[P.IRIS_SHAPE, SHAPE_POLYGON], [P.BLADES, 6], [P.BLUR_RADIUS, 24.0]],
+          valA: 0.0, valB: 0.95 },
+        { key: "rim_light", id: P.RIM_LIGHT,
+          pre: [[P.RIM_WIDTH, 0.35], [P.BLUR_RADIUS, 26.0]],
+          valA: 0.0, valB: 2.5 }
+    ];
     for (var si = 0; si < SWEEP_CASES.length; si++) {
         registerExpected("ae_sweep_" + SWEEP_CASES[si].key + ".png", "beauty");
+    }
+    for (var pj = 0; pj < SWEEP_PAIRS.length; pj++) {
+        registerExpected("ae_sweep_" + SWEEP_PAIRS[pj].key + "_a.png", "beauty");
+        registerExpected("ae_sweep_" + SWEEP_PAIRS[pj].key + "_b.png", "beauty");
+    }
+
+    // HARD SAFETY GUARD: never close or modify a project in an unexpected AE version
+    // (e.g. a user's interactive AE 2027 session). Default: AE 26.x only.
+    // Override explicitly with CINEIRIS_AE_ALLOW_VERSION=<major> (e.g. "27").
+    var _allowMajor = $.getenv("CINEIRIS_AE_ALLOW_VERSION") || "26";
+    var _actualMajor = String(app.version).split(".")[0];
+    if (_actualMajor !== _allowMajor) {
+        report.success = false;
+        report.errors.push(
+            "SAFETY ABORT: running in AE " + app.version + " (major " + _actualMajor +
+            ") but CINEIRIS_AE_ALLOW_VERSION=" + _allowMajor +
+            ". No project was opened or closed."
+        );
+        try { writeReport(); } catch (eGuardWR) {}
+        return;
     }
 
     try { app.beginSuppressDialogs(); } catch (eSup) {
@@ -902,9 +942,14 @@
             renderFrame(compBD, 0.0, "ae_08b_layer_16bpc_anamorphic.png");
             app.project.bitsPerChannel = 32;
             renderFrame(compBD, 0.0, "ae_08c_layer_32bpc_anamorphic.png");
+            // Effect-disabled 32-bpc reference: AE 2026 saveFrameToPng exports 32-bpc at ~0.1x
+            // regardless of the plug-in, so 32-bpc brightness is judged against this frame.
+            fxBD.enabled = false;
+            renderFrame(compBD, 0.0, "ae_08d_ref_32bpc_nofx.png");
+            fxBD.enabled = true;
             app.project.bitsPerChannel = 16;
 
-            logStep("C2 8/16/32-bpc Same-Scene Anamorphic Renders", true, "ae_08a + ae_08b + ae_08c");
+            logStep("C2 8/16/32-bpc Same-Scene Anamorphic Renders", true, "ae_08a + ae_08b + ae_08c + ae_08d(nofx ref)");
         } catch (eBD) {
             try { app.project.bitsPerChannel = 16; } catch (eBD2) {}
             logStep("C2 8/16/32-bpc Same-Scene Anamorphic Renders", false, String(eBD));
@@ -992,10 +1037,33 @@
                 }
                 report.sweep.push(entry);
             }
+            // Paired A/B renders (roundness, rim_light)
+            var pairRendered = 0;
+            for (var pj2 = 0; pj2 < SWEEP_PAIRS.length; pj2++) {
+                var pc = SWEEP_PAIRS[pj2];
+                var sides = [["a", pc.valA], ["b", pc.valB]];
+                for (var sd = 0; sd < sides.length; sd++) {
+                    var pfname = "ae_sweep_" + pc.key + "_" + sides[sd][0] + ".png";
+                    try {
+                        applySweepBase(fxSweep);
+                        for (var pp = 0; pp < pc.pre.length; pp++) {
+                            setParam(fxSweep, pc.pre[pp][0], pc.pre[pp][1]);
+                        }
+                        setParam(fxSweep, pc.id, sides[sd][1]);
+                        renderFrame(compSW, 0.0, pfname, true);
+                        pairRendered++;
+                    } catch (ePr) {
+                        report.notes.push("Sweep pair " + pfname + " failed: " + String(ePr));
+                    }
+                }
+            }
             applySweepBase(fxSweep);
-            logStep("E1 Parameter Effectivity Sweep (" + SWEEP_CASES.length + " params)",
-                    sweepPassed === SWEEP_CASES.length,
-                    sweepPassed + "/" + SWEEP_CASES.length + " rendered (pixel effect asserted by check_render_stats.py)");
+            var totalSweep = SWEEP_CASES.length + SWEEP_PAIRS.length;
+            var totalPassed = sweepPassed + (pairRendered / 2);
+            logStep("E1 Parameter Effectivity Sweep (" + totalSweep + " params)",
+                    sweepPassed === SWEEP_CASES.length && pairRendered === SWEEP_PAIRS.length * 2,
+                    sweepPassed + "/" + SWEEP_CASES.length + " single + " + (pairRendered / 2) + "/" +
+                    SWEEP_PAIRS.length + " paired A/B rendered (pixel effect asserted by check_render_stats.py)");
         } catch (eSW) {
             logStep("E1 Parameter Effectivity Sweep", false, String(eSW));
             report.errors.push("Test E: " + String(eSW));
@@ -1008,10 +1076,23 @@
         // Sample displayed names per language are recorded in report.sample_names_by_language.
         // ================================================================
         try {
-            var langFx = fxSweep || fxAdj;
+            var langFx = fxAdj;
+            // AE only sends PF_Cmd_UPDATE_PARAMS_UI when the comp is open in a viewer and
+            // the layer's controls are active; without this, scripted language switches
+            // never refresh the displayed parameter names.
+            try {
+                comp.openInViewer();
+                for (var selI = 1; selI <= comp.numLayers; selI++) comp.layer(selI).selected = false;
+                adj.selected = true;
+                app.refresh();
+                $.sleep(300);
+            } catch (eOpen) {
+                report.notes.push("Viewer open for language test skipped: " + String(eOpen));
+            }
             // Capture the initial Bilingual (1) baseline before switching away.
             setParam(langFx, P.UI_LANGUAGE, LANG_BILINGUAL);
-            $.sleep(200);
+            try { app.refresh(); } catch (eR0) {}
+            $.sleep(300);
             var initialBiDump = {};
             collectParamNames(langFx, initialBiDump);
 
@@ -1021,7 +1102,8 @@
             for (var lc = 0; lc < langOrder.length; lc++) {
                 var code = langOrder[lc];
                 setParam(langFx, P.UI_LANGUAGE, code);
-                $.sleep(200);
+                try { app.refresh(); } catch (eR1) {}
+                $.sleep(300);
                 var dump = {};
                 collectParamNames(langFx, dump);
                 report.param_names_by_language[String(code)] = dump;

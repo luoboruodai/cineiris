@@ -93,8 +93,8 @@ python3 scripts/check_render_stats.py build/renders
 
 | 范围 | 验证结果 |
 | --- | --- |
-| 离线验证通过 | macOS 通用构建（arm64 + x86_64）、CTest 单元与压力测试、CLI 离线渲染。 |
-| AE 2026（26.5.4）宿主实测通过 | 更名前的版本已验证调整图层、普通图层、外部深度层、三种界面语言模式切换、16/32 位色深和呼吸效应关键帧。该报告早于 CineIris 匹配名的启用。 |
+| 离线验证通过 | macOS 通用构建（arm64 + x86_64）、CTest 9/9（含 ASan/UBSan/TSan 零报错的压力测试与 1/4/8 线程逐位一致性测试）、CLI 离线渲染 12/12、GitHub Actions `Core CI`（`macos-latest` + `ubuntu-latest`）双平台通过。 |
+| AE 2026（26.5.4）宿主实测通过 | 最终版 `CineIris.plugin` v1.0.0（`CineIris_OpticalDoF`）：验收脚本 22/22 步、37 张渲染、101 项宿主检查全部零失败——涵盖调整图层（含与普通图层逐像素一致性）、外部深度图层、55/55 参数名在中文 / English / 双语间实时切换并还原、8/16/32 位色深、呼吸效应关键帧与 19 项参数有效性扫描。 |
 | 尚未验证 | AE 2022 及以上为目标范围。其他版本（包括 AE 2027 图形界面交互）及 Premiere Pro 尚未实测。源码含 Windows 资源文件（`.rc`），未发布或测试 Windows 二进制包。 |
 
 ## 致谢

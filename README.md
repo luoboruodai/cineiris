@@ -93,8 +93,8 @@ For the full plug-in, set `AE_SDK_ROOT` and follow the [macOS build guide](docs/
 
 | Scope | Evidence |
 | --- | --- |
-| Verified offline | Universal macOS build (arm64 + x86_64), CTest unit and stress suites, offline CLI renders. |
-| Verified in AE 2026 (26.5.4) | The pre-rename build ran on adjustment and regular layers with external depth, all three UI modes, 16/32-bpc and keyframed breathing. The report predates the CineIris matchName. |
+| Verified offline | Universal macOS build (arm64 + x86_64), 9/9 CTest suites (incl. ASan/UBSan/TSan-clean stress & 1/4/8-thread determinism suite), 12/12 offline CLI renders, GitHub Actions `Core CI` on `macos-latest` + `ubuntu-latest`. |
+| Verified in AE 2026 (26.5.4) | Final `CineIris.plugin` v1.0.0 (`CineIris_OpticalDoF`): 22/22 harness steps, 37 renders, 101 host checks, 0 failures — adjustment layer (incl. pixel parity with a regular layer), external depth layer, live 55/55 parameter-name switching across 中文 / English / Bilingual, 8/16/32-bpc, keyframed breathing, and a 19-parameter effectivity sweep. |
 | Unverified | AE 2022+ is the target range. Other versions, including an interactive AE 2027 GUI session, and Premiere Pro remain unverified. Windows has a resource file (`.rc`) only as source support. No Windows binary was shipped or tested. |
 
 ## Acknowledgements

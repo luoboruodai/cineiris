@@ -414,7 +414,12 @@ DepthFocusOutput computeDepthAndCoC(const FloatImage& input,
         parabolicDilate2D(fgMag, k, fgSpread);
         for (size_t i = 0; i < count; ++i) {
             const float spreadPx = std::min(fgSpread.data[i], maxFgPx);
-            if (spreadPx > -out.cocSigned.data[i]) {
+            // Only pixels actually reached by spreading foreground (spreadPx > 0) may be
+            // claimed as foreground. Without this guard, any background pixel
+            // (cocSigned > 0) satisfies `spreadPx (>= 0) > -cocSigned`, which wiped
+            // background CoC to zero across the whole frame whenever a single
+            // foreground pixel existed anywhere in the image.
+            if (spreadPx > 1e-4f && spreadPx > -out.cocSigned.data[i]) {
                 out.cocSigned.data[i] = -spreadPx;
             }
         }
