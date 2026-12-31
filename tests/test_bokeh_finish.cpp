@@ -690,7 +690,7 @@ void testBloomParityWithReferencePyramid() {
         const float tintR = 1.0f + 0.35f * 0.5f, tintG = 1.0f + 0.10f * 0.5f, tintB = 1.0f - 0.40f * 0.5f;
         const float strength = 0.6f * 1.35f;
 
-        float maxDiff = 0.0f;
+        float maxDiff = 0.0f; int wx = -1, wy = -1; float wGot = 0, wRef = 0;
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x) {
                 const float nx = (static_cast<float>(x) + 0.5f) / static_cast<float>(w);
@@ -708,8 +708,8 @@ void testBloomParityWithReferencePyramid() {
                 const float eb = scr(img.pixels[y * w + x].b,
                                      (0.5f * b0.b + 0.32f * b1.b + 0.18f * b2.b) * strength * tintB);
                 const PixelF& got = out.at(x, y);
-                maxDiff = std::max({maxDiff, std::fabs(got.r - er), std::fabs(got.g - eg),
-                                    std::fabs(got.b - eb)});
+                const float d = std::max({std::fabs(got.r - er), std::fabs(got.g - eg), std::fabs(got.b - eb)});
+                if (d > maxDiff) { maxDiff = d; wx = x; wy = y; wGot = got.r; wRef = er; }
             }
         // With identical kernel/lerp/tap-order arithmetic, maxDiff is 0.0 natively and ~3e-8
         // with FMA contraction; 1e-5f leaves >300x headroom for cross-platform libm expf ULP
@@ -723,7 +723,9 @@ void testBloomParityWithReferencePyramid() {
                 outVsSingle = std::max(outVsSingle, std::max({std::fabs(out.pixels[i].r - refSingle.pixels[i].r),
                     std::fabs(out.pixels[i].g - refSingle.pixels[i].g), std::fabs(out.pixels[i].b - refSingle.pixels[i].b)}));
             }
-            std::fprintf(stderr, "[bloom parity] %dx%d maxDiff=%.9g outVs1Thread=%.9g\n", w, h, maxDiff, outVsSingle);
+            std::fprintf(stderr, "[bloom parity] %dx%d maxDiff=%.9g outVs1Thread=%.9g worst=(%d,%d) gotR=%.6f refR=%.6f imgR=%.6f a=%.6f\n",
+                         w, h, maxDiff, outVsSingle, wx, wy, wGot, wRef,
+                         img.at(wx < 0 ? 0 : wx, wy < 0 ? 0 : wy).r, img.at(wx < 0 ? 0 : wx, wy < 0 ? 0 : wy).a);
         }
         CHECK(maxDiff <= 1e-5f);
 
