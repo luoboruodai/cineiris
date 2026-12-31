@@ -726,6 +726,13 @@ void testBloomParityWithReferencePyramid() {
             std::fprintf(stderr, "[bloom parity] %dx%d maxDiff=%.9g outVs1Thread=%.9g worst=(%d,%d) gotR=%.6f refR=%.6f imgR=%.6f a=%.6f\n",
                          w, h, maxDiff, outVsSingle, wx, wy, wGot, wRef,
                          img.at(wx < 0 ? 0 : wx, wy < 0 ? 0 : wy).r, img.at(wx < 0 ? 0 : wx, wy < 0 ? 0 : wy).a);
+            const float nx = (wx + 0.5f) / w, ny = (wy + 0.5f) / h;
+            std::fprintf(stderr, "  [ref detail] brightCenter=%.6f l0_16_16=%.6f b0=%.6f b1=%.6f b2=%.6f w0=%d h0=%d rad0=%d rad1=%d rad2=%d strength=%.6f\n",
+                         bright[h/2*w + w/2].r, l0.at(16,16).r,
+                         refBilinear(l0, w0, h0, nx*w0-0.5f, ny*h0-0.5f).r,
+                         refBilinear(l1, w1, h1, nx*w1-0.5f, ny*h1-0.5f).r,
+                         refBilinear(l2, w2, h2, nx*w2-0.5f, ny*h2-0.5f).r,
+                         w0, h0, (int)std::clamp(std::min(w,h)/48,2,12), (int)std::clamp(std::min(w,h)/32,2,14), (int)std::clamp(std::min(w,h)/24,3,18), strength);
         }
         CHECK(maxDiff <= 1e-5f);
 
