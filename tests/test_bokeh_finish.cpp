@@ -718,7 +718,7 @@ void testBloomParityWithReferencePyramid() {
             detail::setThreadCountOverride(1);
             const FloatImage refSingle = applyBokehFinish(img, ScalarField(w, h, 8.0f), p, ctx);
             detail::setThreadCountOverride(0);
-            float outVsSingle = 0.0f, ;
+            float outVsSingle = 0.0f;
             for (int i = 0; i < w * h; ++i) {
                 outVsSingle = std::max(outVsSingle, std::max({std::fabs(out.pixels[i].r - refSingle.pixels[i].r),
                     std::fabs(out.pixels[i].g - refSingle.pixels[i].g), std::fabs(out.pixels[i].b - refSingle.pixels[i].b)}));
