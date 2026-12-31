@@ -684,13 +684,18 @@ void testBloomParityWithReferencePyramid() {
             return dst;
         };
         int w0 = 0, h0 = 0, w1 = 0, h1 = 0, w2 = 0, h2 = 0;
-        auto l0 = refBlur(down2(bright, w, h, w0, h0), w0, h0, std::clamp(std::min(w, h) / 48, 2, 12));
-        auto l1 = refBlur(down2(l0, w0, h0, w1, h1), w1, h1, std::clamp(std::min(w, h) / 32, 2, 14));
-        auto l2 = refBlur(down2(l1, w1, h1, w2, h2), w2, h2, std::clamp(std::min(w, h) / 24, 3, 18));
+        // Evaluate down2 BEFORE reading its out-params w0..h2: C++ argument evaluation
+        // order is unspecified (Clang left-to-right, GCC/MSVC right-to-left).
+        const auto d0 = down2(bright, w, h, w0, h0);
+        const auto l0 = refBlur(d0, w0, h0, std::clamp(std::min(w, h) / 48, 2, 12));
+        const auto d1 = down2(l0, w0, h0, w1, h1);
+        const auto l1 = refBlur(d1, w1, h1, std::clamp(std::min(w, h) / 32, 2, 14));
+        const auto d2 = down2(l1, w1, h1, w2, h2);
+        const auto l2 = refBlur(d2, w2, h2, std::clamp(std::min(w, h) / 24, 3, 18));
         const float tintR = 1.0f + 0.35f * 0.5f, tintG = 1.0f + 0.10f * 0.5f, tintB = 1.0f - 0.40f * 0.5f;
         const float strength = 0.6f * 1.35f;
 
-        float maxDiff = 0.0f; int wx = -1, wy = -1; float wGot = 0, wRef = 0;
+        float maxDiff = 0.0f;
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x) {
                 const float nx = (static_cast<float>(x) + 0.5f) / static_cast<float>(w);
@@ -708,31 +713,14 @@ void testBloomParityWithReferencePyramid() {
                 const float eb = scr(img.pixels[y * w + x].b,
                                      (0.5f * b0.b + 0.32f * b1.b + 0.18f * b2.b) * strength * tintB);
                 const PixelF& got = out.at(x, y);
-                const float d = std::max({std::fabs(got.r - er), std::fabs(got.g - eg), std::fabs(got.b - eb)});
-                if (d > maxDiff) { maxDiff = d; wx = x; wy = y; wGot = got.r; wRef = er; }
+                maxDiff = std::max({maxDiff, std::fabs(got.r - er), std::fabs(got.g - eg),
+                                    std::fabs(got.b - eb)});
             }
         // With identical kernel/lerp/tap-order arithmetic, maxDiff is 0.0 natively and ~3e-8
         // with FMA contraction; 1e-5f leaves >300x headroom for cross-platform libm expf ULP
         // differences on the 14.0 HDR spike while still catching any formula/weight bug.
         if (maxDiff > 1e-5f) {
-            detail::setThreadCountOverride(1);
-            const FloatImage refSingle = applyBokehFinish(img, ScalarField(w, h, 8.0f), p, ctx);
-            detail::setThreadCountOverride(0);
-            float outVsSingle = 0.0f;
-            for (int i = 0; i < w * h; ++i) {
-                outVsSingle = std::max(outVsSingle, std::max({std::fabs(out.pixels[i].r - refSingle.pixels[i].r),
-                    std::fabs(out.pixels[i].g - refSingle.pixels[i].g), std::fabs(out.pixels[i].b - refSingle.pixels[i].b)}));
-            }
-            std::fprintf(stderr, "[bloom parity] %dx%d maxDiff=%.9g outVs1Thread=%.9g worst=(%d,%d) gotR=%.6f refR=%.6f imgR=%.6f a=%.6f\n",
-                         w, h, maxDiff, outVsSingle, wx, wy, wGot, wRef,
-                         img.at(wx < 0 ? 0 : wx, wy < 0 ? 0 : wy).r, img.at(wx < 0 ? 0 : wx, wy < 0 ? 0 : wy).a);
-            const float nx = (wx + 0.5f) / w, ny = (wy + 0.5f) / h;
-            std::fprintf(stderr, "  [ref detail] brightCenter=%.6f l0_16_16=%.6f b0=%.6f b1=%.6f b2=%.6f w0=%d h0=%d rad0=%d rad1=%d rad2=%d strength=%.6f\n",
-                         bright[h/2*w + w/2].r, l0[16*w0 + 16].r,
-                         refBilinear(l0, w0, h0, nx*w0-0.5f, ny*h0-0.5f).r,
-                         refBilinear(l1, w1, h1, nx*w1-0.5f, ny*h1-0.5f).r,
-                         refBilinear(l2, w2, h2, nx*w2-0.5f, ny*h2-0.5f).r,
-                         w0, h0, (int)std::clamp(std::min(w,h)/48,2,12), (int)std::clamp(std::min(w,h)/32,2,14), (int)std::clamp(std::min(w,h)/24,3,18), strength);
+            std::fprintf(stderr, "[bloom parity] %dx%d maxDiff=%.9g\n", w, h, maxDiff);
         }
         CHECK(maxDiff <= 1e-5f);
 
