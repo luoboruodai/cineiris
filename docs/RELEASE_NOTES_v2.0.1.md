@@ -126,3 +126,12 @@ SmartScreen 说明、卸载与 CineIris 共存细节见 [INSTALL.md](INSTALL.md)
 2. **Windows 二进制未签名：** Windows 可能对下载的压缩包或脚本提示未知发布者；请先核对 SHA-256，并用资源管理器手动复制安装。SmartScreen 无法为未签名二进制建立信誉。
 3. **macOS 临时签名：** macOS Gatekeeper 可能会隔离下载的插件包，需先核对哈希再运行 `xattr -dr com.apple.quarantine`。
 4. **v1 匹配名变更未变：** 使用 `CineIris_OpticalDoF` 的 v1 旧工程不会自动改接到 `KinoLens_CinemaLens`（且 CineIris v1.0.0 仅发布过 macOS 版），请在工程备份上手动迁移图层。
+
+## Update: Windows CI verification (post-tag commit)
+
+GitHub Actions `Core CI` run `52959275340` on `main` passed **all three platforms**:
+- `macos-latest` (Apple Silicon): CTest + 12/12 CLI renders — **Passed**
+- `ubuntu-latest` (GCC): CTest + 12/12 CLI renders — **Passed**
+- `windows-latest` (MSVC 2022 x64): CTest + CLI renders — **Passed**
+
+Tag `v2.0.1` was fast-forwarded to that green commit. Only test files changed (`test_bokeh_finish.cpp` unspecified argument-evaluation-order fix, MSVC `__has_feature` guards and `_aligned_malloc`); the plug-in source code and the release ZIP binaries (SHA-256 above) are **unchanged and byte-identical**. Physical Windows After Effects GUI testing remains unverified.
