@@ -2,12 +2,13 @@
 
 <img src="docs/images/hero-banner.png" width="100%" alt="KinoLens 电影光学镜头">
 
-# KinoLens 电影光学镜头 v2.0.0
+# KinoLens 电影光学镜头 v2.0.1
 
 **塑造焦外光斑、精准拉焦，在 After Effects 中叠加电影光学与胶片质感。**
 
-[![release-v2.0.0](https://img.shields.io/badge/release-v2.0.0%20draft-b67a38)](https://github.com/luoboruodai/cineiris/releases)
+[![release-v2.0.1](https://img.shields.io/badge/release-v2.0.1-b67a38)](https://github.com/luoboruodai/cineiris/releases/latest)
 ![macOS universal arm64 + x86_64](https://img.shields.io/badge/macOS-arm64%20%2B%20x86__64-262c38)
+![Windows x64](https://img.shields.io/badge/Windows-x64%20.aex-0078d6)
 [![AE 2022+ target](https://img.shields.io/badge/AE%20target-2022%2B-6554c0)](docs/INSTALL.md)
 [![MIT](https://img.shields.io/badge/license-MIT-24796c)](LICENSE)
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-315789)
@@ -15,13 +16,13 @@
 ![MFR](https://img.shields.io/badge/CPU-MFR-24796c)
 [![Core CI](https://github.com/luoboruodai/cineiris/actions/workflows/ci.yml/badge.svg)](https://github.com/luoboruodai/cineiris/actions/workflows/ci.yml)
 
-[English](README.md) · **简体中文** · [发布页 / Releases](https://github.com/luoboruodai/cineiris/releases) · [参数手册（ID 0–89）](docs/PARAMETERS.md)
+[English](README.md) · **简体中文** · [下载 v2.0.1 / 发布页 Releases](https://github.com/luoboruodai/cineiris/releases/latest) · [参数手册（ID 0–89）](docs/PARAMETERS.md)
 
 </div>
 
 KinoLens 电影光学镜头 是一款原生 After Effects 插件，集镜头景深、光斑性格、电影光学（横向光芒、鬼影、雾状眩光、暗角）与胶片画幅（光晕、颗粒、影调、遮幅）于一体。既可作用于单个素材图层，也能通过顶部调整图层处理整个合成。没有 Z 通道的素材可直接使用自动景深，三维合成也可接入外部深度层精确移焦。
 
-> **v2.0.0 身份信息：** 插件包 `KinoLens.plugin`、菜单/分类 **KinoLens**、显示名 **KinoLens 电影光学镜头**、matchName **`KinoLens_CinemaLens`**、Bundle ID **`com.luoboruodai.kinolens`**、版本 **2.0.0**（`0x00100600`）。GitHub 仓库仍为 `luoboruodai/cineiris`，C++ 命名空间仍为 `aliris`。
+> **v2.0.1 身份信息：** macOS 插件包 `KinoLens.plugin` / Windows 插件 `KinoLens.aex`、菜单/分类 **KinoLens**、显示名 **KinoLens 电影光学镜头**、matchName **`KinoLens_CinemaLens`**、macOS Bundle ID **`com.luoboruodai.kinolens`**、版本 **2.0.1**。GitHub 仓库仍为 `luoboruodai/cineiris`，C++ 命名空间仍为 `aliris`。
 
 ## 核心特性
 
@@ -50,11 +51,11 @@ KinoLens 电影光学镜头 是一款原生 After Effects 插件，集镜头景�
 
 ## 身份变更与 v1 工程迁移
 
-**KinoLens v2.0.0 使用了新的 AE 匹配名：`KinoLens_CinemaLens`（v1 为 `CineIris_OpticalDoF`）。**
+**KinoLens v2.x 使用了新的 AE 匹配名：`KinoLens_CinemaLens`（v1 为 `CineIris_OpticalDoF`）。**
 
 - After Effects 按 **matchName** 关联工程中的效果实例，而不只是看显示名称或数字参数磁盘 ID。虽然 v2 完整保留了 v1 的磁盘 ID `1`–`67` 及其类型与顺序，**旧工程中的 CineIris 实例不会自动变成 KinoLens**。
-- **继续正常打开 v1 工程：** 在同一台机器上同时保留 `CineIris.plugin` 和 `KinoLens.plugin`。两者的插件包名、Bundle ID 与 matchName 都不同，可以在 MediaCore 目录中共存。凡是要继续渲染 v1 工程的机器，都不要删除 CineIris。
-- **手动迁移镜头：** 为图层施加 **效果 > KinoLens > KinoLens 电影光学镜头**（或新建调整图层），手动搬移参数与关键帧（包括外部深度层、光圈贴图层引用），确认无误后再关闭或移除旧的 CineIris 实例。确认某台机器不再打开 v1 工程后，退出 AE 并从两个 MediaCore 目录移出 `CineIris.plugin`（以及旧版 `ALIris.plugin`）。
+- **继续正常打开 v1 工程：** 在 macOS 上同时保留 `CineIris.plugin` 与 `KinoLens.plugin`（Windows 上安装 `KinoLens.aex` 也不会删除或覆盖 CineIris）。两者的插件包名、Bundle ID 与 matchName 都不同，可以在 MediaCore 目录中共存。凡是要继续渲染 v1 工程的机器，都不要删除 CineIris。
+- **手动迁移镜头：** 为图层施加 **效果 > KinoLens > KinoLens 电影光学镜头**（或新建调整图层），手动搬移参数与关键帧（包括外部深度层、光圈贴图层引用），确认无误后再关闭或移除旧的 CineIris 实例。确认某台机器不再打开 v1 工程后，退出 AE 并从 MediaCore 目录移出旧版 CineIris 插件文件（以及旧版 `ALIris`）。
 - 详细步骤与校验见 [docs/INSTALL.md](docs/INSTALL.md)。
 
 ## 效果图廊
@@ -79,7 +80,9 @@ KinoLens 电影光学镜头 是一款原生 After Effects 插件，集镜头景�
 
 ## 快速上手
 
-1. 退出 AE，解压 `KinoLens-v2.0.0-macOS-universal.zip`（见 [发布页 Releases](https://github.com/luoboruodai/cineiris/releases)；正式数据回填前属于草案状态），把 `KinoLens.plugin` 复制到一个 [MediaCore 目录](docs/INSTALL.md)。
+1. 从 [Releases 最新发布页](https://github.com/luoboruodai/cineiris/releases/latest) 下载对应系统压缩包，完全退出 AE 后安装（完整步骤与卸载说明见 [docs/INSTALL.md](docs/INSTALL.md)）：
+   - **macOS** — 解压 `KinoLens-v2.0.1-macOS-universal.zip`，用 `shasum -a 256 -c SHA256SUMS.txt` 核对哈希，把 `KinoLens.plugin` 复制到 `/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/`（所有用户）或 `~/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/`（当前用户）。包体为临时签名（ad-hoc）；若被 Gatekeeper 隔离拦截，先核实 SHA-256，再在解压目录执行 `xattr -dr com.apple.quarantine "KinoLens.plugin"`。
+   - **Windows x64** — 解压 `KinoLens-v2.0.1-windows-x64.zip`，对照 `SHA256SUMS.txt` 核对 SHA-256，把 `KinoLens.aex` 复制到 `C:\Program Files\Adobe\Common\Plug-ins\7.0\MediaCore\KinoLens.aex`（标准路径，需管理员权限）或 `%APPDATA%\Adobe\Common\Plug-ins\7.0\MediaCore\`（当前用户）。Windows 没有 `xattr` 隔离概念；`.aex` 未做代码签名（见 [Windows 安装说明](docs/INSTALL.md#install-on-windows)）。
 2. 重启 AE，在素材上方新建并选中**调整图层**。
 3. 选择 **效果 > KinoLens > KinoLens 电影光学镜头**（英文菜单：**Effect > KinoLens > KinoLens 电影光学镜头**）。
 4. 试试 **Petzval 85 旋焦** 或 **CinemaScope 电影宽幅**，调节**虚化半径**与**焦点位置**，再打开**电影光学**和**胶片与画幅**体验光芒、光晕、颗粒与遮幅。导出前记得把显示模式从弥散圆切回**最终成像**。
@@ -130,7 +133,7 @@ CMake 目标与二进制名称：
 - `test_gather_uniform`、`test_lens_optics`、`test_film_finish`、`test_v2_parity` — v2 测试套件。`test_v2_parity` 只有在传入 `-DKINOLENS_V1_GOLDEN_DIR=<目录>` 时才注册进 CTest，否则直接用 `--ref <v1原始数据目录>` 运行。
 - 插件开关：`-DKINOLENS_BUILD_AE_PLUGIN=ON|OFF|AUTO`（同时保留旧别名 `-DCINEIRIS_BUILD_AE_PLUGIN=...`）。绝不全局开启 `-mavx2` 或 `-ffast-math`；x86_64 AVX2 内核通过独立编译单元或函数级 target 属性隔离，并在运行前检测 CPU 支持。
 
-完整插件 `KinoLens.plugin`（macOS arm64 + x86_64 通用包，含 `kinolens.pipl` 与 `KinoLens.rsrc`）需设置 `AE_SDK_ROOT`，步骤见 [docs/INSTALL.md](docs/INSTALL.md)。
+完整插件（macOS arm64 + x86_64 通用包 `KinoLens.plugin`，或 Windows `KinoLens.aex`）需设置 `AE_SDK_ROOT`；Windows 也可用 `./scripts/build_windows_mingw.sh` 交叉编译 `.aex`，步骤见 [docs/INSTALL.md](docs/INSTALL.md)。
 
 ## 项目结构
 
@@ -141,17 +144,16 @@ CMake 目标与二进制名称：
 
 ## 文档
 
-[安装、与 CineIris 共存及迁移说明](docs/INSTALL.md) · [全部 89 项参数（ID 0–89）](docs/PARAMETERS.md) · [v2.0.0 发布说明（草案，含 Pending 项）](docs/RELEASE_NOTES_v2.0.0.md) · [历史 v1.0.0 发布说明](docs/RELEASE_NOTES_v1.0.0.md)
+[安装、与 CineIris 共存及迁移说明](docs/INSTALL.md) · [全部 89 项参数（ID 0–89）](docs/PARAMETERS.md) · [v2.0.1 发布说明](docs/RELEASE_NOTES_v2.0.1.md) · [v2.0.0 发布说明](docs/RELEASE_NOTES_v2.0.0.md) · [历史 v1.0.0 发布说明](docs/RELEASE_NOTES_v1.0.0.md)
 
 ## 验证范围
 
 | 范围 | 验证状态 |
 | --- | --- |
-| v2.0.0 离线构建与单元/压力测试 | **Pending（待主控实测）** — 待 A–E 各组模块合入后由主控运行统一 Release 构建（见[发布说明](docs/RELEASE_NOTES_v2.0.0.md)）。 |
-| v1↔v2 图像一致性与性能门槛 | **Pending** — 等待参考机器真实配对运行（`test_v2_parity --ref ...` 与 `bench_render` 账本）。 |
-| v2.0.0 插件包、PiPL 与发行压缩包 | **Pending** — 待对真实构建出的 `KinoLens.plugin` 运行 `verify_bundle.py` 与 `package_release.py`（预期压缩包名 `KinoLens-v2.0.0-macOS-universal.zip`）。 |
-| AE 宿主实测 | **Pending** — 仅在未来单独授权的隔离会话中进行，不触碰当前正在运行的 AE 2026/2027 用户会话。 |
-| 历史 v1.0.0 基线 | 完整保留在 [docs/RELEASE_NOTES_v1.0.0.md](docs/RELEASE_NOTES_v1.0.0.md) 与冻结的 `b2ba653` 参考工作区中。v1 的测试结果**不代表** v2.0.0 已通过验收。 |
+| macOS `KinoLens.plugin`（通用包） | 同一 C++17 核心构建，通过本机 CTest 套件与离线 CLI 渲染像素门禁，包体/PiPL 校验通过并已本地安装验证。**真实 After Effects 2026 宿主实测是在 v1.0.0 上完成的**；v2.0.x 未在本轮重新做隔离 AE 图形界面宿主认证（v2 已完成离线验证与安装验证）。临时签名（ad-hoc）。 |
+| Windows `KinoLens.aex`（x64） | 用 MinGW 交叉编译并静态链接运行时（libgcc/libstdc++/winpthread 均静态链接），由 `scripts/verify_windows_aex.py` 静态核验（PE 架构与 `EffectMain` 导出、PiPL 资源、`2.0.1` VERSIONINFO、仅依赖系统 DLL）。核心 CTest 在真实 Windows CI（`windows-latest`、MSVC 2022）上验证通过。**尚未在实体 Windows After Effects 图形界面会话中实测。** |
+| CI | `.github/workflows/ci.yml` 在 `macos-latest`、`ubuntu-latest`、`windows-latest` 上执行核心构建 + CTest + 离线渲染检查（`fail-fast: false`）。 |
+| 历史 v1.0.0 基线 | 完整保留在 [docs/RELEASE_NOTES_v1.0.0.md](docs/RELEASE_NOTES_v1.0.0.md)。v1 的宿主实测结果**不能**用来证明 Windows 版 AE 内表现或 v2 在 AE 内的宿主渲染表现。 |
 
 ## 致谢
 

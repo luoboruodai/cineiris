@@ -7,18 +7,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       # AUTO skips KinoLens.plugin without the Adobe SDK. Full plugin builds run locally with the licensed SDK.
+      # Windows uses CMake's default Visual Studio 2022 generator (multi-config Release -> build/Release/);
+      # passing -DCMAKE_BUILD_TYPE=Release is harmless there and drives single-config Makefiles on macOS/Linux.
       - name: Configure C++17 core and tests
+        shell: bash
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DKINOLENS_BUILD_AE_PLUGIN=AUTO
       - name: Build core, tests, benchmark runner and CLI
-        run: cmake --build build --parallel 3
+        shell: bash
+        run: cmake --build build --config Release --parallel 3
       - name: Run unit and stress tests
-        run: ctest --test-dir build --output-on-failure --no-tests=error
+        shell: bash
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
       - name: Render offline scenes
+        shell: bash
         run: |
-          ./build/kinolens_cli_render --out-dir build/renders
-          python3 scripts/check_render_stats.py build/renders
+          if [ "$RUNNER_OS" == "Windows" ]; then
+            ./build/Release/kinolens_cli_render.exe --out-dir build/renders
+            python scripts/check_render_stats.py build/renders
+          else
+            ./build/kinolens_cli_render --out-dir build/renders
+            python3 scripts/check_render_stats.py build/renders
+          fi

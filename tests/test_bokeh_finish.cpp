@@ -598,13 +598,18 @@ aliris::PixelF refBilinear(const std::vector<aliris::PixelF>& buf, int w, int h,
 
 std::vector<aliris::PixelF> refBlur(std::vector<aliris::PixelF> buf, int w, int h, int radius) {
     const float sigma = std::max(0.5f, static_cast<float>(radius) * 0.5f);
+    // Mirror gaussianBlurSeparable's exact kernel arithmetic (reciprocal multiply for both
+    // 1/(2*sigma^2) and 1/sum). Dividing per tap instead rounds each weight differently by
+    // ~1 ULP, which FMA contraction on GCC/x86_64 then amplifies across 3 HDR blur octaves.
+    const float invTwoSigmaSq = 1.0f / (2.0f * sigma * sigma);
     std::vector<float> kernel(2 * radius + 1);
     float sum = 0.0f;
     for (int i = -radius; i <= radius; ++i) {
-        kernel[i + radius] = std::exp(-static_cast<float>(i * i) / (2.0f * sigma * sigma));
+        kernel[i + radius] = std::exp(-static_cast<float>(i * i) * invTwoSigmaSq);
         sum += kernel[i + radius];
     }
-    for (float& k : kernel) k /= sum;
+    const float invSum = (sum > 0.0f) ? (1.0f / sum) : 1.0f;
+    for (float& k : kernel) k *= invSum;
     std::vector<aliris::PixelF> tmp(buf.size());
     for (int y = 0; y < h; ++y)
         for (int x = 0; x < w; ++x) {
@@ -678,7 +683,7 @@ void testBloomParityWithReferencePyramid() {
                 }
             return dst;
         };
-        int w0, h0, w1, h1, w2, h2;
+        int w0 = 0, h0 = 0, w1 = 0, h1 = 0, w2 = 0, h2 = 0;
         auto l0 = refBlur(down2(bright, w, h, w0, h0), w0, h0, std::clamp(std::min(w, h) / 48, 2, 12));
         auto l1 = refBlur(down2(l0, w0, h0, w1, h1), w1, h1, std::clamp(std::min(w, h) / 32, 2, 14));
         auto l2 = refBlur(down2(l1, w1, h1, w2, h2), w2, h2, std::clamp(std::min(w, h) / 24, 3, 18));
@@ -706,6 +711,12 @@ void testBloomParityWithReferencePyramid() {
                 maxDiff = std::max({maxDiff, std::fabs(got.r - er), std::fabs(got.g - eg),
                                     std::fabs(got.b - eb)});
             }
+        // With identical kernel/lerp/tap-order arithmetic, maxDiff is 0.0 natively and ~3e-8
+        // with FMA contraction; 1e-5f leaves >300x headroom for cross-platform libm expf ULP
+        // differences on the 14.0 HDR spike while still catching any formula/weight bug.
+        if (maxDiff > 1e-5f) {
+            std::fprintf(stderr, "[bloom parity] %dx%d maxDiff=%.9g\n", w, h, maxDiff);
+        }
         CHECK(maxDiff <= 1e-5f);
 
         // Thread-count determinism of bloom output (1/4/8/auto).

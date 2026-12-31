@@ -1,22 +1,20 @@
 #!/usr/bin/env python3
-"""Package a verified KinoLens macOS universal .plugin bundle into a reproducible release zip.
+"""Package a verified KinoLens .plugin (macOS) or .aex (Windows) into a reproducible release zip.
 
-Defaults: --name KinoLens, --bundle KinoLens.plugin, --version 2.0.0 (from CMakeLists.txt),
+Defaults: --platform macos, --name KinoLens, --version 2.0.1 (from CMakeLists.txt),
 --display-name "KinoLens 电影光学镜头".
+  --platform macos   : --bundle KinoLens.plugin from build/KinoLens.plugin
+  --platform windows : --bundle KinoLens.aex    from build-win/module/KinoLens.aex
 
 Pre-flight gates (all must pass, or packaging aborts):
-  1. python3 scripts/verify_bundle.py --bundle <bundle>
-  2. codesign --verify --strict <bundle>
-  3. Privacy guard (staged tree + final zip entries)
+  1. macOS: python3 scripts/verify_bundle.py --bundle <bundle> + codesign --verify --strict
+     Windows: python3 scripts/verify_windows_aex.py <KinoLens.aex>
+  2. Privacy guard (staged tree + final zip entries)
 
 Produces inside --out-dir:
-  KinoLens-v2.0.0-macOS-universal/            staged release folder
-    KinoLens.plugin/                          verified universal AE plug-in
-    INSTALL.txt                               concise bilingual (EN + 简体中文) install guide
-    install_macos.sh                          optional one-command MediaCore installer
-    LICENSE                                   MIT license
-  KinoLens-v2.0.0-macOS-universal.zip         deterministic, sorted, fixed-timestamp zip
-  SHA256SUMS.txt                              LF-terminated, `shasum -a 256 -c` compatible
+  KinoLens-v<version>-macOS-universal/   (or KinoLens-v<version>-windows-x64/) staged folder
+  KinoLens-v<version>-macOS-universal.zip (or KinoLens-v<version>-windows-x64.zip)
+  SHA256SUMS.txt                         LF-terminated, `shasum -a 256 -c` compatible
 
 Privacy guard rule
 ------------------
@@ -38,6 +36,7 @@ instead of a bare ".t3" to avoid random byte collisions in compressed Mach-O cod
 Examples:
   python3 scripts/package_release.py
   python3 scripts/package_release.py --build-dir build --out-dir dist
+  python3 scripts/package_release.py --platform windows
   SOURCE_DATE_EPOCH=1767225600 python3 scripts/package_release.py --out-dir /tmp/pkg_test
 """
 
@@ -57,11 +56,12 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
 
 DEFAULT_NAME = "KinoLens"
-DEFAULT_VERSION = "2.0.0"
+DEFAULT_VERSION = "2.0.1"
 DEFAULT_DISPLAY_NAME = "KinoLens 电影光学镜头"
 
 SYSTEM_MEDIA_CORE = "/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore"
 USER_MEDIA_CORE = "$HOME/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore"
+WINDOWS_MEDIA_CORE = r"C:\Program Files\Adobe\Common\Plug-ins\7.0\MediaCore"
 
 # Default reproducible timestamp: 2026-01-01T00:00:00Z (ZIP format cannot store < 1980).
 DEFAULT_SOURCE_DATE_EPOCH = 1767225600
@@ -278,6 +278,92 @@ macOS Universal (Apple Silicon arm64 + Intel x86_64) · Adobe After Effects
 """
 
 
+def install_windows_txt_text(aex_name: str, display_name: str, version: str) -> str:
+    return f"""{display_name} v{version} — Installation / 安装说明
+================================================================
+Windows x64 · Adobe After Effects (MediaCore 7.0)
+
+[English]
+1. Quit After Effects completely.
+2. Copy "{aex_name}" into:
+     {WINDOWS_MEDIA_CORE}/
+   (Create the MediaCore folder if it does not exist. Administrator rights are
+    required for C:\\Program Files.)
+   One-click option: right-click or double-click "install_windows.bat" and
+   approve the Windows UAC prompt (it copies {aex_name} for you).
+3. Restart After Effects, then apply:
+     Effect > KinoLens > {display_name}
+   Recommended: apply on an Adjustment Layer; use 32-bpc for HDR bokeh highlights.
+4. This build is self-contained (MinGW runtime statically linked); no extra
+   runtime DLLs or Visual C++ redistributable are required.
+5. v1 migration: matchName is KinoLens_CinemaLens. Old CineIris projects still
+   need the legacy plug-in; re-apply KinoLens manually (settings/keyframes are
+   not relinked).
+6. Uninstall: quit AE, delete "{aex_name}" from the folder above, relaunch AE.
+
+[简体中文]
+1. 完全退出 After Effects。
+2. 将「{aex_name}」复制到以下目录：
+     {WINDOWS_MEDIA_CORE}/
+   （若 MediaCore 文件夹不存在请新建；写入 C:\\Program Files 需要管理员权限。）
+   一键安装：双击「install_windows.bat」并在弹出的用户账户控制（UAC）提示中
+   点击「是」，脚本会自动完成复制。
+3. 重启 After Effects，在菜单中选择：
+     效果 > KinoLens > {display_name}
+   建议添加到「调整图层」上使用；项目设为 32-bpc 可获得 HDR 焦外高光。
+4. 本版本已静态链接 MinGW 运行库，无需额外安装运行库 DLL 或 VC++ 运行环境。
+5. v1 工程迁移：matchName 为 KinoLens_CinemaLens。旧 CineIris 工程仍需保留旧插件；
+   请手动重新施加 KinoLens（不会自动重连参数和关键帧）。
+6. 卸载：退出 AE，删除上述目录中的「{aex_name}」，再重启 AE。
+"""
+
+
+def install_windows_batch_text(aex_name: str, display_name: str) -> str:
+    # Plain top-level commands + simple IF blocks (no batch label gotchas).
+    return f"""@echo off
+setlocal
+set "PLUGIN={aex_name}"
+set "DEST={WINDOWS_MEDIA_CORE}"
+
+net session >nul 2>&1
+if errorlevel 1 (
+    echo Requesting administrator privileges / 正在请求管理员权限...
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -LiteralPath '%~f0' -Verb RunAs"
+    exit /b 0
+)
+
+if not exist "%~dp0%PLUGIN%" (
+    echo [ERROR] %PLUGIN% not found next to this script.
+    echo [错误] 未在脚本同目录找到 %PLUGIN%。
+    pause
+    exit /b 1
+)
+
+if not exist "%DEST%" mkdir "%DEST%"
+copy /Y "%~dp0%PLUGIN%" "%DEST%\\%PLUGIN%" >nul
+if errorlevel 1 (
+    echo [ERROR] Copy failed. Please copy %PLUGIN% manually to:
+    echo         %DEST%
+    echo [错误] 复制失败，请手动将 %PLUGIN% 复制到上述目录。
+    pause
+    exit /b 1
+)
+
+echo [OK] Installed %PLUGIN% to:
+echo      %DEST%
+echo.
+echo Restart After Effects to load: {display_name}
+echo 请重启 After Effects 以加载：{display_name}
+pause
+"""
+
+
+def write_batch_crlf(path: Path, text: str) -> None:
+    data = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n").encode("utf-8")
+    path.write_bytes(data)
+    os.chmod(path, 0o644)
+
+
 def copy_bundle_clean(src: Path, dst: Path) -> None:
     """Copy the bundle preserving permissions/symlinks, dropping macOS junk files."""
     def ignore(_dir, names):
@@ -333,50 +419,75 @@ def write_text_lf(path: Path, text: str, executable: bool = False) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Package a verified KinoLens universal macOS .plugin into a release zip")
+    ap = argparse.ArgumentParser(description="Package a verified KinoLens macOS or Windows AE plug-in into a release zip")
+    ap.add_argument("--platform", choices=("macos", "windows"), default="macos",
+                    help="Target platform package format (default: macos)")
     ap.add_argument("--name", default=DEFAULT_NAME, help=f"Release/package name prefix (default: {DEFAULT_NAME})")
-    ap.add_argument("--bundle", default=None, help="Bundle filename (default: <name>.plugin)")
+    ap.add_argument("--bundle", default=None, help="Bundle filename (default: <name>.plugin on macOS, <name>.aex on Windows)")
     ap.add_argument("--version", default=None,
                     help=f"Version X.Y.Z (default: read from CMakeLists.txt, fallback {DEFAULT_VERSION})")
-    ap.add_argument("--build-dir", type=Path, default=REPO_ROOT / "build", help="Build directory (default: build)")
+    ap.add_argument("--build-dir", type=Path, default=None,
+                    help="Build directory (default: build on macOS, build-win on Windows)")
     ap.add_argument("--out-dir", type=Path, default=REPO_ROOT / "dist", help="Output directory (default: dist)")
     ap.add_argument("--display-name", default=DEFAULT_DISPLAY_NAME,
                     help=f"Human-readable effect name for docs (default: {DEFAULT_DISPLAY_NAME})")
     args = ap.parse_args()
 
-    bundle_name = args.bundle or f"{args.name}.plugin"
+    is_windows = args.platform == "windows"
+    build_dir = args.build_dir or (REPO_ROOT / ("build-win" if is_windows else "build"))
+    bundle_name = args.bundle or (f"{args.name}.aex" if is_windows else f"{args.name}.plugin")
     version = args.version or detect_version()
     display_name = args.display_name
 
-    bundle_src = (args.build_dir / bundle_name).resolve()
-    if not bundle_src.is_dir():
-        raise SystemExit(f"[FAIL] Bundle not found: {bundle_src}\n       Build it first with ./scripts/build_macos.sh")
+    if is_windows:
+        candidates = [build_dir / "module" / bundle_name, build_dir / bundle_name]
+        bundle_src = next((p.resolve() for p in candidates if p.is_file()), candidates[0].resolve())
+        if not bundle_src.is_file():
+            raise SystemExit(f"[FAIL] Windows plug-in not found: {bundle_src}\n       Build it first with ./scripts/build_windows_mingw.sh")
+    else:
+        bundle_src = (build_dir / bundle_name).resolve()
+        if not bundle_src.is_dir():
+            raise SystemExit(f"[FAIL] Bundle not found: {bundle_src}\n       Build it first with ./scripts/build_macos.sh")
 
     out_dir = args.out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"=== Packaging {display_name} v{version} (macOS universal) ===")
-    print(f"    bundle : {bundle_src}")
+    print(f"=== Packaging {display_name} v{version} ({'Windows x64' if is_windows else 'macOS universal'}) ===")
+    print(f"    {'plug-in' if is_windows else 'bundle '} : {bundle_src}")
     print(f"    output : {out_dir}")
 
     # --- Pre-flight verification gates ---
-    run_gate([sys.executable, str(SCRIPT_DIR / "verify_bundle.py"), "--bundle", str(bundle_src)],
-             "verify_bundle.py")
-    run_gate(["codesign", "--verify", "--strict", str(bundle_src)],
-             "codesign --verify --strict")
+    windows_gate_extra = []
+    if is_windows:
+        windows_gate_extra = ["--expect-version", version]
+        local_pipl = build_dir / "kinolens.pipl"
+        if local_pipl.is_file():
+            windows_gate_extra += ["--pipl", str(local_pipl)]
+        run_gate([sys.executable, str(SCRIPT_DIR / "verify_windows_aex.py"),
+                  str(bundle_src)] + windows_gate_extra, "verify_windows_aex.py")
+    else:
+        run_gate([sys.executable, str(SCRIPT_DIR / "verify_bundle.py"), "--bundle", str(bundle_src)],
+                 "verify_bundle.py")
+        run_gate(["codesign", "--verify", "--strict", str(bundle_src)],
+                 "codesign --verify --strict")
 
     # --- Stage release folder ---
-    pkg_stem = f"{args.name}-v{version}-macOS-universal"
+    pkg_stem = f"{args.name}-v{version}-{'windows-x64' if is_windows else 'macOS-universal'}"
     stage_dir = out_dir / pkg_stem
     if stage_dir.exists():
         shutil.rmtree(stage_dir)
     stage_dir.mkdir(parents=True)
 
     staged_bundle = stage_dir / bundle_name
-    copy_bundle_clean(bundle_src, staged_bundle)
-
-    write_text_lf(stage_dir / "INSTALL.txt", install_txt_text(bundle_name, display_name, version))
-    write_text_lf(stage_dir / "install_macos.sh", install_script_text(bundle_name, display_name), executable=True)
+    if is_windows:
+        shutil.copyfile(bundle_src, staged_bundle)
+        os.chmod(staged_bundle, 0o644)
+        write_text_lf(stage_dir / "INSTALL.txt", install_windows_txt_text(bundle_name, display_name, version))
+        write_batch_crlf(stage_dir / "install_windows.bat", install_windows_batch_text(bundle_name, display_name))
+    else:
+        copy_bundle_clean(bundle_src, staged_bundle)
+        write_text_lf(stage_dir / "INSTALL.txt", install_txt_text(bundle_name, display_name, version))
+        write_text_lf(stage_dir / "install_macos.sh", install_script_text(bundle_name, display_name), executable=True)
 
     license_src = REPO_ROOT / "LICENSE"
     if license_src.is_file():
@@ -391,9 +502,14 @@ def main() -> int:
         shutil.rmtree(stage_dir, ignore_errors=True)
         raise SystemExit(f"[FAIL] Privacy guard aborted packaging ({exc})")
 
-    # --- Re-verify the staged bundle after copy + xattr strip ---
-    run_gate(["codesign", "--verify", "--strict", str(staged_bundle)],
-             "codesign --verify --strict (staged copy)")
+    # --- Re-verify the staged payload after copy ---
+    if is_windows:
+        run_gate([sys.executable, str(SCRIPT_DIR / "verify_windows_aex.py"),
+                  str(staged_bundle)] + windows_gate_extra,
+                 "verify_windows_aex.py (staged copy)")
+    else:
+        run_gate(["codesign", "--verify", "--strict", str(staged_bundle)],
+                 "codesign --verify --strict (staged copy)")
 
     # --- Reproducible zip ---
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH", DEFAULT_SOURCE_DATE_EPOCH))

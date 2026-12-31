@@ -10,6 +10,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#if defined(_WIN32)
+#include <malloc.h>
+#endif
 #include <cstring>
 #include <limits>
 #include <new>
@@ -60,14 +63,26 @@ void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
 void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
 
 void* operator new(std::size_t size, std::align_val_t align) {
+#if defined(_WIN32)
+    void* p = _aligned_malloc(size ? size : 1, static_cast<std::size_t>(align));
+    if (!p) throw std::bad_alloc();
+    return p;
+#else
     void* p = nullptr;
     if (posix_memalign(&p, static_cast<std::size_t>(align), size ? size : 1) != 0) {
         throw std::bad_alloc();
     }
     return p;
+#endif
 }
-void operator delete(void* p, std::align_val_t) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t, std::align_val_t) noexcept { std::free(p); }
+void operator delete(void* p, std::align_val_t) noexcept {
+#if defined(_WIN32)
+    _aligned_free(p);
+#else
+    std::free(p);
+#endif
+}
+void operator delete(void* p, std::size_t, std::align_val_t) noexcept { operator delete(p, std::align_val_t(1)); }
 void* operator new[](std::size_t size, std::align_val_t align) {
     return operator new(size, align);
 }

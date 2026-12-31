@@ -8,14 +8,16 @@
 #include <cmath>
 #include <cstdint>
 
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__ARM_NEON) || defined(__aarch64__) || defined(_M_ARM64)
 #define KINOLENS_UNIFORM_HAS_NEON 1
 #include <arm_neon.h>
 #else
 #define KINOLENS_UNIFORM_HAS_NEON 0
 #endif
 
-#if defined(__x86_64__) || defined(_M_X64)
+// Pure MSVC does not support per-function __attribute__((target("avx2"))) or inline asm xgetbv;
+// restrict this block to Clang/GCC (on pure MSVC x64 we fall back to the scalar/other kernels).
+#if (defined(__x86_64__) || defined(_M_X64)) && (!defined(_MSC_VER) || defined(__clang__))
 #define KINOLENS_UNIFORM_HAS_AVX2 1
 #include <cpuid.h>
 #include <immintrin.h>

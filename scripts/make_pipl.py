@@ -3,7 +3,7 @@
 
 Parses ALI_NAME ("KinoLens 电影光学镜头"), ALI_CATEGORY ("KinoLens"),
 ALI_ENTRY ("EffectMain"), ALI_MATCH ("KinoLens_CinemaLens"), ALI_VERSION
-(0x00100600), ALI_FLAGS, and ALI_FLAGS2 from src/ae/ali_iris_identity.h (the
+(0x00100601), ALI_FLAGS, and ALI_FLAGS2 from src/ae/ali_iris_identity.h (the
 macro prefix and filename are intentionally retained for the AE bridge), encodes
 ALI_NAME as UTF-8 (preserving Chinese characters) and CATEGORY/ENTRY/MATCH as
 ASCII, builds the exact 8BIM PiPL byte stream, and optionally verifies

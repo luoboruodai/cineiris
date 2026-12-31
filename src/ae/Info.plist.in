@@ -8,8 +8,8 @@
     <key>CFBundleDisplayName</key><string>KinoLens 电影光学镜头</string>
     <key>CFBundlePackageType</key><string>eFKT</string>
     <key>CFBundleSignature</key><string>FXTC</string>
-    <key>CFBundleShortVersionString</key><string>2.0.0</string>
-    <key>CFBundleVersion</key><string>2.0.0</string>
+    <key>CFBundleShortVersionString</key><string>2.0.1</string>
+    <key>CFBundleVersion</key><string>2.0.1</string>
     <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
     <key>NSHumanReadableCopyright</key><string>KinoLens Optical Lens Depth of Field for After Effects.</string>

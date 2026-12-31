@@ -10,9 +10,9 @@
 
 // Rez and make_pipl.py need the packed integer without SDK casts or enums.
 #if defined(__cplusplus) && defined(PF_VERSION)
-#define ALI_VERSION PF_VERSION(2, 0, 0, PF_Stage_RELEASE, 0)
+#define ALI_VERSION PF_VERSION(2, 0, 0, PF_Stage_RELEASE, 1)
 #else
-#define ALI_VERSION 0x00100600
+#define ALI_VERSION 0x00100601
 #endif
 
 // PF_OutFlag_DEEP_COLOR_AWARE (1<<25) | PF_OutFlag_SEND_UPDATE_PARAMS_UI (1<<26)

@@ -2,12 +2,13 @@
 
 <img src="docs/images/hero-banner.png" width="100%" alt="KinoLens 电影光学镜头">
 
-# KinoLens 电影光学镜头 v2.0.0
+# KinoLens 电影光学镜头 v2.0.1
 
 **Shape the highlights. Pull focus. Add cinema optics and film texture in After Effects.**
 
-[![release-v2.0.0](https://img.shields.io/badge/release-v2.0.0%20draft-b67a38)](https://github.com/luoboruodai/cineiris/releases)
+[![release-v2.0.1](https://img.shields.io/badge/release-v2.0.1-b67a38)](https://github.com/luoboruodai/cineiris/releases/latest)
 ![macOS universal arm64 + x86_64](https://img.shields.io/badge/macOS-arm64%20%2B%20x86__64-262c38)
+![Windows x64](https://img.shields.io/badge/Windows-x64%20.aex-0078d6)
 [![AE 2022+ target](https://img.shields.io/badge/AE%20target-2022%2B-6554c0)](docs/INSTALL.md)
 [![MIT](https://img.shields.io/badge/license-MIT-24796c)](LICENSE)
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-315789)
@@ -15,13 +16,13 @@
 ![MFR](https://img.shields.io/badge/CPU-MFR-24796c)
 [![Core CI](https://github.com/luoboruodai/cineiris/actions/workflows/ci.yml/badge.svg)](https://github.com/luoboruodai/cineiris/actions/workflows/ci.yml)
 
-**English** · [简体中文](README.zh-CN.md) · [Releases](https://github.com/luoboruodai/cineiris/releases) · [Parameter guide (IDs 0–89)](docs/PARAMETERS.md)
+**English** · [简体中文](README.zh-CN.md) · [Download v2.0.1 / Releases](https://github.com/luoboruodai/cineiris/releases/latest) · [Parameter guide (IDs 0–89)](docs/PARAMETERS.md)
 
 </div>
 
 KinoLens 电影光学镜头 is a native After Effects plug-in for lens depth of field, optical character, cinema optics, and film/framing texture. It runs on a single layer or an entire composite through an adjustment layer. Start with automatic depth on footage that has no Z pass, or connect an external depth layer for exact focus pulls.
 
-> **Identity in v2.0.0:** bundle `KinoLens.plugin`, menu/category **KinoLens**, display name **KinoLens 电影光学镜头**, matchName **`KinoLens_CinemaLens`**, bundle ID **`com.luoboruodai.kinolens`**, version **2.0.0** (`0x00100600`). The GitHub repository and C++ namespace remain `luoboruodai/cineiris` and `aliris`.
+> **Identity in v2.0.1:** macOS bundle `KinoLens.plugin` / Windows plug-in `KinoLens.aex`, menu/category **KinoLens**, display name **KinoLens 电影光学镜头**, matchName **`KinoLens_CinemaLens`**, macOS bundle ID **`com.luoboruodai.kinolens`**, version **2.0.1**. The GitHub repository and C++ namespace remain `luoboruodai/cineiris` and `aliris`.
 
 ## Highlights
 
@@ -50,11 +51,11 @@ The sign of signed CoC distinguishes foreground from background. **Mix = 0** and
 
 ## Identity change and migrating v1 projects
 
-**KinoLens v2.0.0 uses a new AE matchName: `KinoLens_CinemaLens` (v1 used `CineIris_OpticalDoF`).**
+**KinoLens v2.x uses a new AE matchName: `KinoLens_CinemaLens` (v1 used `CineIris_OpticalDoF`).**
 
 - After Effects binds saved effect instances by **matchName**, not merely by display name or numeric parameter disk IDs. Although disk IDs `1`–`67` and their order are unchanged from v1, **old CineIris layers do not relink to KinoLens automatically**.
-- **Keeping v1 projects working:** keep `CineIris.plugin` installed alongside `KinoLens.plugin`. The two bundles have different file names, bundle IDs and matchNames and can coexist in MediaCore. Do not delete CineIris from machines that still render v1 projects.
-- **Migrating a shot manually:** apply **Effect > KinoLens > KinoLens 电影光学镜头** to the layer (or a new adjustment layer), transfer settings/keyframes (including external depth/aperture layer picks), then remove or disable the old CineIris instance. Once you no longer open v1 projects on a machine, quit AE and remove `CineIris.plugin` (and legacy `ALIris.plugin` if present) from both MediaCore folders.
+- **Keeping v1 projects working:** keep `CineIris.plugin` installed alongside `KinoLens.plugin` (CineIris coexistence applies on macOS; installing `KinoLens.aex` on Windows never removes CineIris). The two bundles have different file names, bundle IDs and matchNames and can coexist in MediaCore. Do not delete CineIris from machines that still render v1 projects.
+- **Migrating a shot manually:** apply **Effect > KinoLens > KinoLens 电影光学镜头** to the layer (or a new adjustment layer), transfer settings/keyframes (including external depth/aperture layer picks), then remove or disable the old CineIris instance. Once you no longer open v1 projects on a machine, quit AE and remove the CineIris plug-in files (and legacy `ALIris` if present) from the MediaCore folders.
 - Full steps and checksums are in [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Visual gallery
@@ -79,7 +80,9 @@ These branded plates show the underlying optical core's aperture, aberration, br
 
 ## Quick start
 
-1. Quit AE, unzip `KinoLens-v2.0.0-macOS-universal.zip` (see [Releases](https://github.com/luoboruodai/cineiris/releases); draft until Master publishes real verification) and copy `KinoLens.plugin` to a [MediaCore folder](docs/INSTALL.md).
+1. Download from [Releases (latest)](https://github.com/luoboruodai/cineiris/releases/latest), quit AE, and install for your OS (full details and uninstall steps in [docs/INSTALL.md](docs/INSTALL.md)):
+   - **macOS** — unzip `KinoLens-v2.0.1-macOS-universal.zip`, verify with `shasum -a 256 -c SHA256SUMS.txt`, and copy `KinoLens.plugin` into `/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/` (all users) or `~/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/` (current user). Ad-hoc signed: if Gatekeeper quarantine blocks it, verify SHA-256 first and run `xattr -dr com.apple.quarantine "KinoLens.plugin"` from the extracted folder.
+   - **Windows x64** — unzip `KinoLens-v2.0.1-windows-x64.zip`, check SHA-256 against `SHA256SUMS.txt`, and copy `KinoLens.aex` to `C:\Program Files\Adobe\Common\Plug-ins\7.0\MediaCore\KinoLens.aex` (standard, requires administrator rights) or `%APPDATA%\Adobe\Common\Plug-ins\7.0\MediaCore\` (per-user). Windows quarantine (`xattr`) does not apply; the `.aex` is not code-signed (see [Windows notes](docs/INSTALL.md#install-on-windows)).
 2. Restart AE. Create an **Adjustment Layer** above your footage and select it.
 3. Choose **Effect > KinoLens > KinoLens 电影光学镜头** (中文菜单：**效果 > KinoLens > KinoLens 电影光学镜头**).
 4. Try **Petzval 85 旋焦** or **CinemaScope 电影宽幅**, tune **Blur Radius** and **Rack Focus**, then open **Cinema Optics** and **Film & Framing** for streak, halation, grain and letterbox. Switch **Display** from CoC back to **Beauty** before export.
@@ -130,7 +133,7 @@ CMake targets and binaries:
 - `test_gather_uniform`, `test_lens_optics`, `test_film_finish`, `test_v2_parity` — v2 suites. `test_v2_parity` is registered with CTest only when `-DKINOLENS_V1_GOLDEN_DIR=<dir>` is supplied; run it directly with `--ref <v1_raw_dir>` otherwise.
 - Plugin option: `-DKINOLENS_BUILD_AE_PLUGIN=ON|OFF|AUTO` (alias `-DCINEIRIS_BUILD_AE_PLUGIN=...` retained). Never uses global `-mavx2` or `-ffast-math`; x86_64 AVX2 kernels are isolated with per-function target / TU guards and CPU dispatch.
 
-For `KinoLens.plugin` (universal arm64 + x86_64 on macOS, `kinolens.pipl` PiPL and `KinoLens.rsrc` Rez resource), set `AE_SDK_ROOT` and follow [docs/INSTALL.md](docs/INSTALL.md).
+For the plug-in binary — `KinoLens.plugin` (universal arm64 + x86_64 on macOS, `kinolens.pipl` PiPL and `KinoLens.rsrc` Rez resource) or `KinoLens.aex` on Windows (MSVC with AE SDK, or MinGW cross-build via `./scripts/build_windows_mingw.sh`) — set `AE_SDK_ROOT` and follow [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Project layout
 
@@ -141,17 +144,16 @@ For `KinoLens.plugin` (universal arm64 + x86_64 on macOS, `kinolens.pipl` PiPL a
 
 ## Documentation
 
-[Installation, CineIris coexistence and migration](docs/INSTALL.md) · [All 89 parameter registrations (IDs 0–89)](docs/PARAMETERS.md) · [v2.0.0 release notes (draft, Pending rows)](docs/RELEASE_NOTES_v2.0.0.md) · [Historical v1.0.0 release notes](docs/RELEASE_NOTES_v1.0.0.md)
+[Installation, CineIris coexistence and migration](docs/INSTALL.md) · [All 89 parameter registrations (IDs 0–89)](docs/PARAMETERS.md) · [v2.0.1 release notes](docs/RELEASE_NOTES_v2.0.1.md) · [v2.0.0 release notes](docs/RELEASE_NOTES_v2.0.0.md) · [Historical v1.0.0 release notes](docs/RELEASE_NOTES_v1.0.0.md)
 
 ## Verification status
 
 | Scope | Evidence |
 | --- | --- |
-| v2.0.0 offline build & unit/stress suites | **Pending** Master unified Release run after Squads A–E merge (see [release notes](docs/RELEASE_NOTES_v2.0.0.md)). |
-| v1↔v2 parity & benchmark gates | **Pending** real paired runs on the reference host (`test_v2_parity --ref ...` and `bench_render` ledger). |
-| v2.0.0 bundle, PiPL and release zip | **Pending** `verify_bundle.py` and `package_release.py` on a built `KinoLens.plugin` (expected zip `KinoLens-v2.0.0-macOS-universal.zip`). |
-| AE host verification | **Pending** isolated authorized session. Existing AE 2026/2027 user sessions are not used. |
-| Historical v1.0.0 baseline | Preserved unchanged in [docs/RELEASE_NOTES_v1.0.0.md](docs/RELEASE_NOTES_v1.0.0.md) and the frozen `b2ba653` worktree. Those v1 results do **not** certify v2.0.0. |
+| macOS `KinoLens.plugin` (universal) | Built from the same C++17 core, passes local CTest suites and offline CLI render stats gate, bundle/PiPL verified and installed locally. **Real After Effects 2026 host verification was performed for v1.0.0**; v2.0.x AE GUI host run is not re-certified here (v2 offline + install verified). Ad-hoc code signature. |
+| Windows `KinoLens.aex` (x64) | Cross-compiled with MinGW + static runtime (libgcc/libstdc++/winpthread linked statically) and statically verified by `scripts/verify_windows_aex.py` (PE machine/exports `EffectMain`, PiPL resource, `2.0.1` VERSIONINFO, system-only DLL imports). Core CTest suites validated on real Windows CI (`windows-latest`, MSVC 2022). **NOT yet tested inside a physical Windows After Effects GUI session.** |
+| CI | `.github/workflows/ci.yml` runs core build + CTest + offline render stats on `macos-latest`, `ubuntu-latest`, and `windows-latest` (`fail-fast: false`). |
+| Historical v1.0.0 baseline | Preserved in [docs/RELEASE_NOTES_v1.0.0.md](docs/RELEASE_NOTES_v1.0.0.md). v1 host results do **not** certify Windows GUI behavior or v2 in-AE host rendering. |
 
 ## Acknowledgements
 

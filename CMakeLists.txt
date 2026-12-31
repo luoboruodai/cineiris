@@ -9,7 +9,7 @@ if(CMAKE_HOST_APPLE)
     endif()
 endif()
 
-project(KinoLens VERSION 2.0.0 LANGUAGES CXX)
+project(KinoLens VERSION 2.0.1 LANGUAGES CXX)
 
 # Default to an optimized Release build on single-config generators (Makefiles,
 # Ninja) when the caller did not pass -DCMAKE_BUILD_TYPE=... Explicit Debug /
@@ -242,6 +242,16 @@ function(kinolens_target_defaults target)
             $<$<CONFIG:Release>:-O3>
             $<$<CONFIG:RelWithDebInfo>:-O2>
         )
+    endif()
+    if(WIN32 AND MINGW)
+        get_target_property(_kinolens_target_type ${target} TYPE)
+        if(NOT _kinolens_target_type STREQUAL "STATIC_LIBRARY")
+            # Fully static MinGW runtime: avoid non-system libgcc/libstdc++/winpthread DLLs.
+            # --strip-debug drops DWARF from prebuilt MinGW archives (and embedded toolchain paths).
+            target_link_options(${target} PRIVATE
+                -static -static-libgcc -static-libstdc++ -Wl,--strip-debug
+            )
+        endif()
     endif()
 endfunction()
 

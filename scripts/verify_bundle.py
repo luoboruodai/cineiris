@@ -38,15 +38,15 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import make_pipl  # noqa: E402
 
-# KinoLens v2.0.0 expected identity (fallbacks when the identity header is unreadable).
+# KinoLens v2.0.1 expected identity (fallbacks when the identity header is unreadable).
 DEFAULT_BUNDLE_STEM = "KinoLens"
 DEFAULT_BUNDLE_ID = "com.luoboruodai.kinolens"
-DEFAULT_BUNDLE_VERSION = "2.0.0"
+DEFAULT_BUNDLE_VERSION = "2.0.1"
 DEFAULT_DISPLAY_NAME = "KinoLens 电影光学镜头"
 DEFAULT_MATCH_NAME = "KinoLens_CinemaLens"
 DEFAULT_CATEGORY = "KinoLens"
 DEFAULT_ENTRY = "EffectMain"
-DEFAULT_PIPL_VERSION = 0x00100600
+DEFAULT_PIPL_VERSION = 0x00100601
 DEFAULT_FLAGS = 0x06000000
 DEFAULT_FLAGS2 = 0x00001410
 

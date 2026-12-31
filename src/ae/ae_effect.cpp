@@ -46,8 +46,8 @@ static_assert(sizeof(ALI_NAME) <= PF_MAX_EFFECT_NAME_LEN, "Effect name exceeds A
 static_assert(sizeof(ALI_NAME) - 1 == 27 && sizeof(ALI_NAME) <= 32,
               "KinoLens display name must be 27 UTF-8 bytes and fit PF_ParamDef::name");
 static_assert(ALI_MATCH != nullptr, "Match name must be defined");
-static_assert(ALI_VERSION == 0x00100600, "Packed v2.0.0 version must be 0x00100600");
-static_assert(ALI_VERSION == PF_VERSION(2, 0, 0, PF_Stage_RELEASE, 0), "PiPL version mismatch");
+static_assert(ALI_VERSION == 0x00100601, "Packed v2.0.1 version must be 0x00100601");
+static_assert(ALI_VERSION == PF_VERSION(2, 0, 0, PF_Stage_RELEASE, 1), "PiPL version mismatch");
 static_assert(aliris::PARAM_COUNT == 90, "v2 param table must have 90 slots (IDs 0..89)");
 static_assert(aliris::PARAM_GRP_FILM_END == 89, "Last explicit param must be ID 89");
 static_assert(ALI_FLAGS == (PF_OutFlag_DEEP_COLOR_AWARE | PF_OutFlag_SEND_UPDATE_PARAMS_UI),
