@@ -715,7 +715,15 @@ void testBloomParityWithReferencePyramid() {
         // with FMA contraction; 1e-5f leaves >300x headroom for cross-platform libm expf ULP
         // differences on the 14.0 HDR spike while still catching any formula/weight bug.
         if (maxDiff > 1e-5f) {
-            std::fprintf(stderr, "[bloom parity] %dx%d maxDiff=%.9g\n", w, h, maxDiff);
+            detail::setThreadCountOverride(1);
+            const FloatImage refSingle = applyBokehFinish(img, ScalarField(w, h, 8.0f), p, ctx);
+            detail::setThreadCountOverride(0);
+            float outVsSingle = 0.0f, ;
+            for (int i = 0; i < w * h; ++i) {
+                outVsSingle = std::max(outVsSingle, std::max({std::fabs(out.pixels[i].r - refSingle.pixels[i].r),
+                    std::fabs(out.pixels[i].g - refSingle.pixels[i].g), std::fabs(out.pixels[i].b - refSingle.pixels[i].b)}));
+            }
+            std::fprintf(stderr, "[bloom parity] %dx%d maxDiff=%.9g outVs1Thread=%.9g\n", w, h, maxDiff, outVsSingle);
         }
         CHECK(maxDiff <= 1e-5f);
 

@@ -13,6 +13,10 @@
 #if defined(_WIN32)
 #include <malloc.h>
 #endif
+
+#ifndef __has_feature
+#define __has_feature(x) 0
+#endif
 #include <cstring>
 #include <limits>
 #include <new>
